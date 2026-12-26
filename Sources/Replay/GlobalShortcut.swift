@@ -45,7 +45,6 @@ final class GlobalShortcut: ObservableObject {
     private func trigger() {
         if isSearch { onSearch?(); return }
         let model = ReplayModel.shared
-        guard model.isRunning || model.hasFrozenHistory else { model.error = "Start recording before saving a clip."; return }
         model.save(seconds: model.quickSeconds)
     }
     @discardableResult private func register(_ key: UInt32, _ flags: UInt32) -> OSStatus {
@@ -55,10 +54,10 @@ final class GlobalShortcut: ObservableObject {
         return status
     }
     func setEnabled(_ on: Bool) {
-        defaults.set(on, forKey: prefix + "Enabled")
         if let hotKey { UnregisterEventHotKey(hotKey); self.hotKey = nil }
         if on && register(keyCode, modifiers) != noErr { enabled = false; error = "Shortcut unavailable. Choose another." }
         else { enabled = on; error = nil }
+        defaults.set(enabled, forKey: prefix + "Enabled")
     }
     func setShortcut(key: UInt32, modifiers flags: UInt32, title newTitle: String) {
         let previousKey = keyCode, previousFlags = modifiers, wasEnabled = enabled

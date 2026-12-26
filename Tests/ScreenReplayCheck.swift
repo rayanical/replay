@@ -36,6 +36,7 @@ enum ReplayError: LocalizedError { case message(String); var errorDescription: S
    recorder.feedTest(sample!)
    try await Task.sleep(nanoseconds: 60_000_000)
   }
+  if CommandLine.arguments.contains("--freeze") { recorder.freeze() }
   let snapshot: ScreenReplay.Snapshot = try await withCheckedThrowingContinuation { continuation in recorder.snapshot(audioEnd: base + 6, duration: 6) { continuation.resume(with: $0) } }
   try await ScreenReplay.export(snapshot, audio: audioURL, destination: output)
   let asset = AVURLAsset(url: output)

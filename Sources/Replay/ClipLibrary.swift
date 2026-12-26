@@ -20,18 +20,28 @@ final class ClipLibrary: NSObject, ObservableObject, AVAudioPlayerDelegate, NSWi
     @Published private(set) var playing: URL?
     @Published private(set) var loaded: URL?
     @Published private(set) var playbackPosition: TimeInterval = 0
-    @Published private(set) var isWorking = false
+    @Published private(set) var transcribing: Set<URL> = []
+    @Published private(set) var stereoExports: Set<URL> = []
+    struct ClipIssue {
+        enum Retry {
+            case playback(TimeInterval?)
+            case transcription(TranscriptEngine)
+            case stereo(ClipOperations.StereoQuality)
+        }
+        let message: String
+        let retry: Retry
+    }
+    @Published var clipErrors: [URL: ClipIssue] = [:]
     @Published var error: String?
     @Published var message: String?
     @Published var transcript: TranscriptDocument?
-    @Published var transcriptStatus: String?
+    @Published private(set) var transcriptStatus: [URL: String] = [:]
     @Published var transcriptClip: URL?
     @Published private(set) var transcriptIndex: [URL: TranscriptDocument] = [:]
     private(set) var exactSearchIndex: [URL: Set<UInt32>] = [:]
     @Published private(set) var transcriptionQueue: [URL] = []
-    @Published private(set) var transcribingURL: URL?
     @Published var screenExports: Set<URL> = []
-    private var transcriptTask: Task<Void, Never>?
+    private var transcriptTasks: [URL: Task<Void, Never>] = [:]
     private var titleTask: Task<Void, Never>?
     private var activeAutomaticURL: URL?
     private let automaticQueueKey = "pendingAutomaticTranscriptions"
@@ -146,6 +156,7 @@ final class ClipLibrary: NSObject, ObservableObject, AVAudioPlayerDelegate, NSWi
     func togglePlayback(_ clip: SavedClip) {
         do {
             let current = try loadPlayer(clip)
+            if case .playback = clipErrors[clip.url]?.retry { clipErrors[clip.url] = nil }
             selected = clip.url
             if current.isPlaying {
                 current.pause(); playbackTimer?.invalidate(); playbackTimer = nil
@@ -154,7 +165,7 @@ final class ClipLibrary: NSObject, ObservableObject, AVAudioPlayerDelegate, NSWi
                 if current.currentTime >= current.duration { current.currentTime = 0 }
                 try startPlayback(current, clip: clip)
             }
-        } catch { self.error = "Could not play clip: \(error.localizedDescription)" }
+        } catch { self.clipErrors[clip.url] = ClipIssue(message: "Could not play clip: \(error.localizedDescription)", retry: .playback(nil)) }
     }
     private func startPlayback(_ current: AVAudioPlayer, clip: SavedClip) throws {
         guard current.play() else { throw ReplayError.message("Playback could not start") }
@@ -173,10 +184,11 @@ final class ClipLibrary: NSObject, ObservableObject, AVAudioPlayerDelegate, NSWi
         showTranscript(clip)
         do {
             let current = try loadPlayer(clip)
+            if case .playback = clipErrors[clip.url]?.retry { clipErrors[clip.url] = nil }
             current.currentTime = min(max(0, seconds), max(0, current.duration - 0.05))
             try startPlayback(current, clip: clip)
         } catch {
-            self.error = "Could not play this moment: \(error.localizedDescription)"
+            self.clipErrors[clip.url] = ClipIssue(message: "Could not play this moment: \(error.localizedDescription)", retry: .playback(seconds))
         }
     }
 
@@ -200,7 +212,7 @@ final class ClipLibrary: NSObject, ObservableObject, AVAudioPlayerDelegate, NSWi
             guard let self, let player, self.player === player else { return }
             self.playbackTimer?.invalidate(); self.playbackTimer = nil
             self.playing = nil; self.playbackPosition = player.duration
-            if !flag { self.error = "Playback stopped unexpectedly." }
+            if !flag, let url = self.loaded { self.clipErrors[url] = ClipIssue(message: "Playback stopped unexpectedly.", retry: .playback(nil)) }
         }
     }
     func showTranscript(_ clip: SavedClip) {
@@ -208,7 +220,7 @@ final class ClipLibrary: NSObject, ObservableObject, AVAudioPlayerDelegate, NSWi
         transcript = TranscriptFiles.read(clip.url)
     }
     func resumeAutomaticTranscriptions() {
-        guard #available(macOS 26.0, *) else { return }
+        guard #available(macOS 26.0, *), ReplayModel.shared.automaticallyTranscribe else { return }
         let base = directory.standardizedFileURL
         for path in UserDefaults.standard.stringArray(forKey: automaticQueueKey) ?? [] {
             let url = URL(fileURLWithPath: path).standardizedFileURL
@@ -221,13 +233,14 @@ final class ClipLibrary: NSObject, ObservableObject, AVAudioPlayerDelegate, NSWi
         UserDefaults.standard.set(([activeAutomaticURL].compactMap { $0 } + transcriptionQueue).map(\.path), forKey: automaticQueueKey)
     }
     func enqueueAutomaticTranscription(_ url: URL) {
-        guard #available(macOS 26.0, *), !FileManager.default.fileExists(atPath: TranscriptFiles.url(for: url).path), transcribingURL != url, !transcriptionQueue.contains(url) else { return }
+        guard #available(macOS 26.0, *), ReplayModel.shared.automaticallyTranscribe, !FileManager.default.fileExists(atPath: TranscriptFiles.url(for: url).path), !transcribing.contains(url), !transcriptionQueue.contains(url) else { return }
         transcriptionQueue.append(url)
         persistAutomaticQueue(); startNextAutomaticTranscription()
     }
     private func startNextAutomaticTranscription() {
-        guard !isWorking, !transcriptionQueue.isEmpty else { return }
+        guard ReplayModel.shared.automaticallyTranscribe, activeAutomaticURL == nil, !transcriptionQueue.isEmpty else { return }
         let url = transcriptionQueue.removeFirst()
+        if transcribing.contains(url) { persistAutomaticQueue(); startNextAutomaticTranscription(); return }
         activeAutomaticURL = url; persistAutomaticQueue()
         guard let info = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]),
               let file = try? AVAudioFile(forReading: url), file.processingFormat.sampleRate > 0 else { activeAutomaticURL = nil; persistAutomaticQueue(); startNextAutomaticTranscription(); return }
@@ -235,12 +248,19 @@ final class ClipLibrary: NSObject, ObservableObject, AVAudioPlayerDelegate, NSWi
         transcribe(clip, using: .apple, automatic: true)
     }
     func transcribe(_ clip: SavedClip, using engine: TranscriptEngine, automatic: Bool = false) {
-        guard !isWorking else { return }
+        guard !transcribing.contains(clip.url) else { return }
         if !automatic { transcriptionQueue.removeAll { $0 == clip.url }; persistAutomaticQueue() }
-        isWorking = true; error = nil; transcribingURL = clip.url
-        if !automatic { transcriptStatus = engine == .parakeet ? "Preparing Parakeet and transcribing…" : "Transcribing…"; transcriptClip = clip.url }
+        transcribing.insert(clip.url); clipErrors[clip.url] = nil
+        transcriptStatus[clip.url] = engine == .parakeet ? "Preparing Parakeet…" : "Transcribing…"
         let originalBytes = clip.bytes; let originalDate = clip.date
-        transcriptTask = Task { @MainActor [weak self] in
+        transcriptTasks[clip.url] = Task { @MainActor [weak self] in
+            defer {
+                self?.transcriptStatus[clip.url] = nil
+                self?.transcribing.remove(clip.url)
+                self?.transcriptTasks[clip.url] = nil
+                if automatic { self?.activeAutomaticURL = nil; self?.persistAutomaticQueue() }
+                self?.startNextAutomaticTranscription()
+            }
             do {
                 let worker = Task.detached(priority: .utility) {
                     try await Transcription.run(url: clip.url, engine: engine) { _ in }
@@ -248,7 +268,7 @@ final class ClipLibrary: NSObject, ObservableObject, AVAudioPlayerDelegate, NSWi
                 let result = try await withTaskCancellationHandler(operation: { try await worker.value }, onCancel: { worker.cancel() })
                 try Task.checkCancellation()
                 let info = try clip.url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
-                guard Int64(info.fileSize ?? -1) == originalBytes, info.contentModificationDate == originalDate else { throw ReplayError.message("The clip changed while it was being transcribed.") }
+                guard Int64(info.fileSize ?? -1) == originalBytes, info.contentModificationDate.map({ abs($0.timeIntervalSince(originalDate)) < 0.000001 }) == true else { throw ReplayError.message("The clip changed while it was being transcribed.") }
                 try TranscriptFiles.write(result, for: clip.url)
                 do { try CaptionFiles.synchronize(for: clip.url) }
                 catch { self?.error = "Transcript saved, but captions could not be prepared: \(error.localizedDescription)" }
@@ -257,14 +277,8 @@ final class ClipLibrary: NSObject, ObservableObject, AVAudioPlayerDelegate, NSWi
                 self?.transcriptIndex[clip.url] = result
                 self?.refresh()
                 self?.suggestTitle(for: clip, transcript: result)
-                self?.transcriptStatus = nil; self?.transcribingURL = nil; self?.isWorking = false
-                if automatic { self?.activeAutomaticURL = nil; self?.persistAutomaticQueue() }
-                self?.startNextAutomaticTranscription()
             } catch {
-                self?.transcriptStatus = nil; self?.transcribingURL = nil; self?.isWorking = false
-                if automatic { self?.activeAutomaticURL = nil; self?.persistAutomaticQueue() }
-                if !(error is CancellationError) { self?.error = automatic ? "Clip saved, but automatic transcription failed: \(error.localizedDescription)" : "Could not transcribe clip: \(error.localizedDescription)" }
-                self?.startNextAutomaticTranscription()
+                if !(error is CancellationError) { self?.clipErrors[clip.url] = ClipIssue(message: "Could not transcribe: \(error.localizedDescription)", retry: .transcription(engine)) }
             }
         }
     }
@@ -278,7 +292,7 @@ final class ClipLibrary: NSObject, ObservableObject, AVAudioPlayerDelegate, NSWi
             guard let suggestion, ClipTitles.read(for: clip.url) == nil,
                   TranscriptFiles.read(clip.url)?.created == transcript.created,
                   let info = try? clip.url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]),
-                  Int64(info.fileSize ?? -1) == clip.bytes, info.contentModificationDate == clip.date else { return }
+                  Int64(info.fileSize ?? -1) == clip.bytes, info.contentModificationDate.map({ abs($0.timeIntervalSince(clip.date)) < 0.000001 }) == true else { return }
             // Library edits and the final commit both run on the main thread.
             try? ClipTitles.write(suggestion, for: clip.url)
             self.refresh()
@@ -293,7 +307,18 @@ final class ClipLibrary: NSObject, ObservableObject, AVAudioPlayerDelegate, NSWi
         } catch { self.error = "Could not save clip title: \(error.localizedDescription)" }
     }
 
-    func cancelTranscription() { transcriptStatus = "Cancelling…"; transcriptTask?.cancel() }
+    func cancelTranscription() {
+        guard let url = transcriptClip else { return }
+        transcriptStatus[url] = "Cancelling…"; transcriptTasks[url]?.cancel()
+    }
+    func setAutomaticTranscription(_ enabled: Bool) {
+        if enabled { resumeAutomaticTranscriptions() }
+        else {
+            transcriptionQueue.removeAll()
+            if let url = activeAutomaticURL { transcriptTasks[url]?.cancel() }
+            UserDefaults.standard.removeObject(forKey: automaticQueueKey)
+        }
+    }
     func copyTranscript() {
         guard let transcript else { return }
         let text = transcript.segments.map { segment in
@@ -310,7 +335,7 @@ final class ClipLibrary: NSObject, ObservableObject, AVAudioPlayerDelegate, NSWi
         let destination = clip.url.deletingLastPathComponent().appendingPathComponent(name).appendingPathExtension("m4a")
         guard destination != clip.url else { return }
         do {
-            guard !screenExports.contains(clip.url) else { throw ReplayError.message("Wait for the screen clip to finish saving.") }
+            guard !screenExports.contains(clip.url), !transcribing.contains(clip.url), !stereoExports.contains(clip.url) else { throw ReplayError.message("Wait for this clip to finish processing.") }
             if loaded == clip.url { stopPlayback() }
             let fm = FileManager.default
             let candidates = [(clip.url, destination), (TranscriptFiles.url(for: clip.url), TranscriptFiles.url(for: destination)), (clip.url.appendingPathExtension("mov"), destination.appendingPathExtension("mov")), (CaptionFiles.timingURL(for: clip.url), CaptionFiles.timingURL(for: destination)), (CaptionFiles.subtitleURL(for: clip.url), CaptionFiles.subtitleURL(for: destination)), (ClipTitles.url(for: clip.url), ClipTitles.url(for: destination))]
@@ -320,13 +345,15 @@ final class ClipLibrary: NSObject, ObservableObject, AVAudioPlayerDelegate, NSWi
             do { for (source, target) in moves { try fm.moveItem(at: source, to: target); completed.append((source, target)) } }
             catch { for (source, target) in completed.reversed() { try? fm.moveItem(at: target, to: source) }; throw error }
             Task { await SemanticClipSearch.shared.invalidate([clip.url]) }
+            if let index = transcriptionQueue.firstIndex(of: clip.url) { transcriptionQueue[index] = destination; persistAutomaticQueue() }
+            clipErrors[destination] = clipErrors.removeValue(forKey: clip.url)
             if transcriptClip == clip.url { transcriptClip = destination }; selected = destination; refresh()
         }
         catch { self.error = "Could not rename clip: \(error.localizedDescription)" }
     }
     func trash(_ clip: SavedClip) {
         do {
-            guard !screenExports.contains(clip.url) else { throw ReplayError.message("Wait for the screen clip to finish saving.") }
+            guard !screenExports.contains(clip.url), !transcribing.contains(clip.url), !stereoExports.contains(clip.url) else { throw ReplayError.message("Wait for this clip to finish processing.") }
             if loaded == clip.url { stopPlayback() }
             let fm = FileManager.default
             let files = [clip.url, TranscriptFiles.url(for: clip.url), clip.url.appendingPathExtension("mov"), CaptionFiles.timingURL(for: clip.url), CaptionFiles.subtitleURL(for: clip.url), ClipTitles.url(for: clip.url)].filter { fm.fileExists(atPath: $0.path) }
@@ -335,6 +362,9 @@ final class ClipLibrary: NSObject, ObservableObject, AVAudioPlayerDelegate, NSWi
                 for file in files { var trashed: NSURL?; try fm.trashItem(at: file, resultingItemURL: &trashed); if let trashed { moved.append((file, trashed as URL)) } }
             } catch { for (original, trashed) in moved.reversed() { try? fm.moveItem(at: trashed, to: original) }; throw error }
             Task { await SemanticClipSearch.shared.invalidate([clip.url]) }
+            transcriptionQueue.removeAll { $0 == clip.url }
+            persistAutomaticQueue()
+            clipErrors[clip.url] = nil
             if transcriptClip == clip.url { transcriptClip = nil; transcript = nil }
             if selected == clip.url { selected = nil }; refresh()
         }
@@ -353,15 +383,14 @@ final class ClipLibrary: NSObject, ObservableObject, AVAudioPlayerDelegate, NSWi
     }
     func hasVideo(_ clip: SavedClip) -> Bool { FileManager.default.fileExists(atPath: clip.url.appendingPathExtension("mov").path) }
     func makeStereoCopy(_ clip: SavedClip, quality: ClipOperations.StereoQuality = .standard) {
-        guard !isWorking else { return }; isWorking = true; error = nil; message = nil
+        guard !stereoExports.contains(clip.url) else { return }; stereoExports.insert(clip.url); clipErrors[clip.url] = nil; message = nil
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = Result { try ClipOperations.stereoCopy(of: clip.url, quality: quality) }
-            DispatchQueue.main.async { [weak self] in self?.finish(result, message: "Stereo copy saved") }
+            DispatchQueue.main.async { [weak self] in self?.finish(result, for: clip.url, quality: quality) }
         }
     }
-    private func finish(_ result: Result<URL, Error>, message: String) {
-        isWorking = false
-        defer { startNextAutomaticTranscription() }
-        switch result { case .success(let url): self.message = message; selected = url; refresh(); case .failure(let error): self.error = error.localizedDescription }
+    private func finish(_ result: Result<URL, Error>, for clip: URL, quality: ClipOperations.StereoQuality) {
+        stereoExports.remove(clip)
+        switch result { case .success(let url): self.message = "Stereo copy saved"; selected = url; refresh(); case .failure(let error): self.clipErrors[clip] = ClipIssue(message: "Could not make stereo copy: \(error.localizedDescription)", retry: .stereo(quality)) }
     }
 }

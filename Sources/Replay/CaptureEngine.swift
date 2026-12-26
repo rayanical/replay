@@ -42,6 +42,7 @@ final class CaptureEngine {
     private let systemOverflow = Atomic<Bool>(false)
     private let micOverflow = Atomic<Bool>(false)
     private let reportedFailure = Atomic<Bool>(false)
+    private let freshAudio = Atomic<Bool>(false)
     private let lastSystemFrame = Atomic<UInt64>(0)
     private let lastMicFrame = Atomic<UInt64>(0)
     private let firstSystemHost = Atomic<UInt64>(0)
@@ -169,7 +170,9 @@ final class CaptureEngine {
             guard AudioObjectHasProperty(device, &address) else { return }
             let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
                 guard let self, self.active.load(ordering: .acquiring) else { return }
-                if let defaultSelector, (try? self.defaultDevice(defaultSelector)) == expectedDevice { return }
+                if let defaultSelector {
+                    guard let current = try? self.defaultDevice(defaultSelector), current != expectedDevice else { return }
+                }
                 self.report(message)
             }
             if AudioObjectAddPropertyListenerBlock(device, &address, deviceListenerQueue, block) == noErr {
@@ -393,6 +396,7 @@ final class CaptureEngine {
                 }
             }
             catch { report("Audio buffer failed: \(error.localizedDescription)"); return }
+            freshAudio.store(true, ordering: .releasing)
             segmentFrames += Int64(frames)
             if let store { bufferedSeconds.store(store.availableSeconds, ordering: .relaxed) }
         }
@@ -438,11 +442,13 @@ final class CaptureEngine {
             let frames = Int(source.frameLength)
             do { try store?.append(systemLeft: channels[1], systemRight: channels[2], microphone: channels[0], count: frames) }
             catch { report("Audio buffer failed: \(error.localizedDescription)"); return }
+            freshAudio.store(true, ordering: .releasing)
             segmentFrames += Int64(frames)
             if let store { bufferedSeconds.store(store.availableSeconds, ordering: .relaxed) }
         }
     }
 
+    var hasFreshAudio: Bool { freshAudio.load(ordering: .acquiring) }
     var availableSeconds: Int { bufferedSeconds.load(ordering: .relaxed) }
     var usesSynchronizedInput: Bool { usingSynchronized.load(ordering: .acquiring) }
     var hasFailure: Bool { reportedFailure.load(ordering: .acquiring) }
@@ -467,7 +473,7 @@ final class CaptureEngine {
     func saveLast(minutes: Int, to url: URL, completion: @escaping (Result<Void, Error>) -> Void) {
         saveLast(seconds: minutes * 60, to: url, completion: completion)
     }
-    func saveLast(seconds: Int, to url: URL, snapshotReady: ((UInt64?, TimeInterval) -> Void)? = nil, completion: @escaping (Result<Void, Error>) -> Void) {
+    func saveLast(seconds: Int, to url: URL, progress: @escaping (Double) -> Void = { _ in }, snapshotReady: ((UInt64?, TimeInterval) -> Void)? = nil, completion: @escaping (Result<Void, Error>) -> Void) {
         writer.async { [weak self] in
             do {
                 guard let self, let store = self.store else { throw ReplayError.message("No buffered audio is available") }
@@ -483,26 +489,28 @@ final class CaptureEngine {
                     end = currentEnd >= bufferedDelay ? currentEnd - bufferedDelay : nil
                 } else { end = self.previousEndNanoseconds }
                 snapshotReady?(end, Double(snapshot.validFrames) / store.sampleRate)
-                DispatchQueue.global(qos: .userInitiated).async { do { try HybridBuffer.export(snapshot: snapshot, to: url); completion(.success(())) } catch { completion(.failure(error)) } }
+                DispatchQueue.global(qos: .userInitiated).async { do { try HybridBuffer.export(snapshot: snapshot, to: url, progress: progress); completion(.success(())) } catch { completion(.failure(error)) } }
             } catch { completion(.failure(error)) }
         }
     }
     func healthIssue() -> String? {
         let now = DispatchTime.now().uptimeNanoseconds
+        let timeout: UInt64 = 4_000_000_000
         if let synchronizedInput {
             if let issue = synchronizedInput.issue { fallbackToIndependent.store(true, ordering: .releasing); return issue }
-            if now > startTime + 10_000_000_000 && now > synchronizedInput.lastActivityNanoseconds + 8_000_000_000 {
+            let last = max(startTime, synchronizedInput.lastActivityNanoseconds)
+            if now > last && now - last >= timeout {
                 fallbackToIndependent.store(true, ordering: .releasing)
                 return "Synchronized audio stopped delivering frames."
             }
-            if (try? defaultDevice(kAudioHardwarePropertyDefaultInputDevice)) != inputDevice || (try? defaultDevice(kAudioHardwarePropertyDefaultOutputDevice)) != outputDevice { return "Audio device changed. Reconnecting." }
-            return nil
+        } else {
+            let lastSystem = lastSystemFrame.load(ordering: .relaxed)
+            let lastMic = lastMicFrame.load(ordering: .relaxed)
+            if now > lastSystem && now - lastSystem >= timeout { return "System audio stopped delivering frames." }
+            if now > lastMic && now - lastMic >= timeout { return "Microphone stopped delivering frames." }
         }
-        let lastSystem = lastSystemFrame.load(ordering: .relaxed)
-        let lastMic = lastMicFrame.load(ordering: .relaxed)
-        if now > startTime + 10_000_000_000 && now > lastSystem + 8_000_000_000 { return "No system audio frames received. Check System Audio Recording permission and restart." }
-        if now > startTime + 10_000_000_000 && now > lastMic + 8_000_000_000 { return "Microphone stopped delivering audio. Check the input device and restart." }
-        if (try? defaultDevice(kAudioHardwarePropertyDefaultInputDevice)) != inputDevice || (try? defaultDevice(kAudioHardwarePropertyDefaultOutputDevice)) != outputDevice { return "Audio device changed. Press Start to resume with the new device." }
+        if let input = try? defaultDevice(kAudioHardwarePropertyDefaultInputDevice), input != inputDevice { return "Audio device changed." }
+        if let output = try? defaultDevice(kAudioHardwarePropertyDefaultOutputDevice), output != outputDevice { return "Audio device changed." }
         return nil
     }
     @discardableResult func stop(preserveBuffer: Bool = false) -> String? {

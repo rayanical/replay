@@ -129,12 +129,21 @@ final class HybridBuffer {
         activeStart = 0; totalFrames = 0
     }
 
-    static func export(snapshot: Snapshot, to url: URL) throws {
+    static func export(snapshot: Snapshot, to url: URL, progress: @escaping (Double) -> Void = { _ in }) throws {
+        var lastUpdate = DispatchTime.now().uptimeNanoseconds
+        progress(0)
+        func update(_ value: Double, force: Bool = false) {
+            let now = DispatchTime.now().uptimeNanoseconds
+            if force || now - lastUpdate >= 100_000_000 {
+                lastUpdate = now
+                progress(min(1, max(0, value)))
+            }
+        }
         if snapshot.epochs.count == 1, let epoch = snapshot.epochs.first,
            case .aac(let aac) = epoch.content, snapshot.end == epoch.end {
             let drop = snapshot.start - epoch.start
             let selected = drop > 0 ? SegmentStore.dropping(drop, from: aac) : aac
-            try SegmentStore.export(snapshot: selected, to: url); return
+            try SegmentStore.export(snapshot: selected, to: url) { update($0 * 0.99) }; update(1, force: true); return
         }
         let output = try SegmentStore(sampleRate: 48_000, minutes: 60)
         var position = snapshot.start
@@ -142,8 +151,11 @@ final class HybridBuffer {
             let start = max(position, epoch.start), end = min(snapshot.end, epoch.end)
             guard end > start else { continue }
             guard start == position else { throw ReplayError.message("Audio history contains a gap") }
+            var processed = position - snapshot.start
             let consume: (UnsafePointer<Float>, UnsafePointer<Float>, UnsafePointer<Float>, Int) throws -> Void = { left, right, mic, count in
                 try output.append(systemLeft: left, systemRight: right, microphone: mic, count: count)
+                processed += Int64(count)
+                update(0.9 * Double(processed) / Double(snapshot.validFrames))
             }
             switch epoch.content {
             case .aac(let aac):
@@ -156,7 +168,8 @@ final class HybridBuffer {
         guard position == snapshot.end else { throw ReplayError.message("Audio history ended early") }
         let final = try output.finishedSnapshot(minutes: 60)
         guard final.validFrames == snapshot.validFrames else { throw ReplayError.message("Saved clip has an incorrect duration") }
-        try SegmentStore.export(snapshot: final, to: url)
+        try SegmentStore.export(snapshot: final, to: url) { update(0.9 + $0 * 0.09) }
+        update(1, force: true)
     }
     private static func decode(_ snapshot: LosslessBuffer.Snapshot, start: Int64, end: Int64,
                                consume: (UnsafePointer<Float>, UnsafePointer<Float>, UnsafePointer<Float>, Int) throws -> Void) throws {

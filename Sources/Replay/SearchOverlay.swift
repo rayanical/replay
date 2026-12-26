@@ -148,7 +148,7 @@ final class SearchOverlay: NSObject, NSTextFieldDelegate, NSWindowDelegate {
         searchGeneration += 1
         if resetSelection { selected = 0 }
         guard !query.isEmpty else { results = []; notice = nil; render(); return }
-        guard let documents else { return }
+        guard let documents else { results = []; notice = "Loading clips…"; render(); return }
         let generation = searchGeneration
         let query = query
         let clips = library.clips

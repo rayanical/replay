@@ -101,12 +101,14 @@ final class ScreenReplay: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
         }
     }
     func setRetention(minutes: Int) { queue.async { self.retention = Double(max(1, min(60, minutes)) * 60); self.evict(now: Self.hostTime()) } }
-    func stop(completion: (() -> Void)? = nil) {
+    func freeze() { stop(keepingHistory: true) }
+
+    func stop(keepingHistory: Bool = false, completion: (() -> Void)? = nil) {
         queue.async {
             let stream = self.stream; self.stream = nil
             self.stopping = true; self.timer?.cancel(); self.timer = nil; self.rotate()
             self.afterFinishes {
-                do { if FileManager.default.fileExists(atPath: self.directory.path) { try FileManager.default.removeItem(at: self.directory) } }
+                do { if !keepingHistory && FileManager.default.fileExists(atPath: self.directory.path) { try FileManager.default.removeItem(at: self.directory) } }
                 catch { self.onError("Could not clear temporary screen history: \(error.localizedDescription)") }
                 completion?()
             }
@@ -213,7 +215,7 @@ final class ScreenReplay: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
     /// Freeze completed segments using hard links so normal retention can continue.
     func snapshot(audioEnd: Double, duration: Double, completion: @escaping (Result<Snapshot, Error>) -> Void) {
         queue.async {
-            self.rotate()
+            if !self.stopping { self.rotate() }
             self.afterFinishes {
                 do {
                     let start = audioEnd - duration

@@ -12,6 +12,7 @@ import Foundation
     model.automaticallyTranscribe = false; model.setBufferMode(.pcm); model.setScreenEnabled(true)
     model.screenFormat = .hevc
     model.failScreenReplayTest()
+    precondition(model.error == nil)
     precondition(model.screenEnabled && !model.screenIsRecording && model.screenStatus?.contains("unavailable") == true)
     let relaunched = ReplayModel()
     precondition(relaunched.screenEnabled && relaunched.minutes == 15 && relaunched.quickSeconds == 30)

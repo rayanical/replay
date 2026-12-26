@@ -7,18 +7,24 @@ import AVFoundation
         let first = try CaptureEngine(minutes: 1) { failure = $0 }
         try first.configureTest(outputRate: 48_000, micRate: 48_000, systemStartNanos: 1_000_000_000, micStartNanos: 1_000_000_000)
         let samples = (0..<4800).map { Float(sin(2 * Double.pi * 440 * Double($0) / 48000)) * 0.2 }
+        precondition(!first.hasFreshAudio)
         for _ in 0..<20 { first.injectTest(system: samples, microphone: samples) }
+        precondition(first.hasFreshAudio)
         _ = first.stop(preserveBuffer: true)
         guard let state = first.detachResumeState() else { fatalError("No history to resume") }
         let second = try CaptureEngine(minutes: 1) { failure = $0 }
         try second.configureTest(outputRate: 48_000, micRate: 48_000, systemStartNanos: 4_000_000_000, micStartNanos: 4_000_000_000, resuming: state)
         defer { second.stopTest() }
+        precondition(!second.hasFreshAudio, "Preserved history is not fresh audio")
         for _ in 0..<20 { second.injectTest(system: samples, microphone: samples) }
+        precondition(second.hasFreshAudio)
         precondition(failure == nil, failure ?? "Recovery failed")
         let snapshot = try second.snapshotTest()
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("timefold-resume-\(UUID()).m4a")
         defer { try? FileManager.default.removeItem(at: url) }
-        try HybridBuffer.export(snapshot: snapshot, to: url)
+        var progress: [Double] = []
+        try HybridBuffer.export(snapshot: snapshot, to: url) { progress.append($0) }
+        precondition(progress.first == 0 && progress.last == 1 && zip(progress, progress.dropFirst()).allSatisfy { $0 <= $1 })
         let reader = try AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: false)
         let buffer = AVAudioPCMBuffer(pcmFormat: reader.processingFormat, frameCapacity: 4800)!
         func rms(_ time: Double) throws -> Double {

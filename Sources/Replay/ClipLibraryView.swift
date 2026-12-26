@@ -42,7 +42,7 @@ struct ClipLibraryView: View {
                                 Button { library.togglePlayback(clip) } label: { Image(systemName: library.playing == clip.url ? "pause.circle.fill" : "play.circle.fill").font(.title2).foregroundStyle(Color.accentColor) }.buttonStyle(.plain).help(library.playing == clip.url ? "Pause" : "Play")
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(clip.title).font(.subheadline.weight(.medium)).lineLimit(1)
-                                    if library.transcribingURL == clip.url || library.transcriptionQueue.contains(clip.url) { Text("Transcribing…").font(.caption).foregroundStyle(.secondary) }
+                                    if library.transcribing.contains(clip.url) || library.transcriptionQueue.contains(clip.url) { Text("Transcribing…").font(.caption).foregroundStyle(.secondary) }
                                     else if let hit = hits(clip).first {
                                         Button { library.selected = clip.url; library.seek(clip, to: hit.start); library.showTranscript(clip); showingTranscript = true } label: { Text(hit.text).font(.caption).foregroundStyle(.secondary).lineLimit(2) }.buttonStyle(.plain)
                                     }
@@ -59,7 +59,7 @@ struct ClipLibraryView: View {
             }
             Divider()
             HStack {
-                if library.isWorking { ProgressView().controlSize(.small); Text("Preparing your clip…") }
+                if let error = library.error { Text(error).foregroundStyle(.secondary); Button("Dismiss") { library.error = nil } }
                 else if let message = library.message { Label(message, systemImage: "checkmark.circle.fill").foregroundStyle(.green) }
                 else { Text("Stereo copies leave the original clip unchanged.").foregroundStyle(.secondary) }
                 Spacer()
@@ -69,13 +69,13 @@ struct ClipLibraryView: View {
             if let url = library.transcriptClip, let clip = library.clips.first(where: { $0.url == url }) {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack { Text("Transcript").font(.title2.weight(.semibold)); Spacer(); Button("Done") { showingTranscript = false } }
-                    HStack { Picker("Engine", selection: $engine) { ForEach(TranscriptEngine.allCases) { Text($0.rawValue).tag($0) } }.frame(width: 180).disabled(library.isWorking)
-                        Button(library.transcript == nil ? "Transcribe" : "Transcribe again") { library.transcribe(clip, using: engine) }.disabled(library.isWorking)
-                        if let status = library.transcriptStatus { ProgressView().controlSize(.small); Text(status).font(.caption); Button("Cancel") { library.cancelTranscription() } }
-                        else if library.transcribingURL == clip.url { ProgressView().controlSize(.small); Text("Transcribing…").font(.caption) }
-                        if library.transcript != nil { Button("Copy") { library.copyTranscript() }.disabled(library.isWorking) }
+                    HStack { Picker("Engine", selection: $engine) { ForEach(TranscriptEngine.allCases) { Text($0.rawValue).tag($0) } }.frame(width: 180).disabled(library.transcribing.contains(clip.url))
+                        Button(library.transcript == nil ? "Transcribe" : "Transcribe again") { library.transcribe(clip, using: engine) }.disabled(library.transcribing.contains(clip.url))
+                        if library.transcribing.contains(clip.url), let status = library.transcriptStatus[clip.url] { ProgressView().controlSize(.small); Text(status).font(.caption); Button("Cancel") { library.cancelTranscription() } }
+                        if library.transcript != nil { Button("Copy") { library.copyTranscript() } }
                         Spacer()
                     }
+                    if let error = library.clipErrors[clip.url] { Text(error.message).font(.caption).foregroundStyle(.secondary) }
                     if engine == .parakeet && library.transcript == nil { Text("Parakeet downloads a speech model the first time. Audio stays on your Mac.").font(.caption).foregroundStyle(.secondary) }
                     if let transcript = library.transcript {
                         ScrollView { LazyVStack(alignment: .leading, spacing: 10) {
@@ -112,7 +112,7 @@ struct ClipLibraryView: View {
             Button("Cancel", role: .cancel) { deleting = nil }
             Button("Move to Trash", role: .destructive) { if let clip = deleting { library.trash(clip) }; deleting = nil }
         } message: { Text("You can recover it from the Trash.") }
-        .alert("Couldn’t complete that action", isPresented: Binding(get: { library.error != nil }, set: { if !$0 { library.error = nil } })) { Button("OK") { library.error = nil } } message: { Text(library.error ?? "") }
+
     }
     private func hits(_ clip: SavedClip) -> [TranscriptSegment] {
         guard let document = library.transcriptIndex[clip.url] else { return [] }
@@ -132,6 +132,21 @@ struct ClipLibraryView: View {
         VStack(alignment: .leading, spacing: 12) {
             Image(systemName: "waveform.circle.fill").font(.system(size: 38)).foregroundStyle(Color.accentColor)
             Text(clip.title).font(.headline).lineLimit(2).textSelection(.enabled)
+            if let error = library.clipErrors[clip.url] {
+                Text(error.message).font(.caption).foregroundStyle(.secondary)
+                switch error.retry {
+                case .playback(let time):
+                    Button("Retry playback") {
+                        if let time { library.playMoment(clip, at: time) } else { library.togglePlayback(clip) }
+                    }
+                case .transcription(let engine):
+                    Button("Retry transcription") { library.transcribe(clip, using: engine) }
+                case .stereo(let quality):
+                    Button("Retry stereo copy") { library.makeStereoCopy(clip, quality: quality) }
+                }
+                Button("Dismiss") { library.clipErrors[clip.url] = nil }
+            }
+            if library.stereoExports.contains(clip.url) { Text("Saving stereo copy…").font(.caption).foregroundStyle(.secondary) }
             Text(ByteCountFormatter.string(fromByteCount: clip.bytes, countStyle: .file)).font(.caption).foregroundStyle(.secondary)
             VStack(spacing: 3) {
                 Slider(value: Binding(
@@ -158,7 +173,7 @@ struct ClipLibraryView: View {
             Button { library.showTranscript(clip); showingTranscript = true } label: { Label("Transcript…", systemImage: "text.bubble") }
             if library.screenExports.contains(clip.url) { Label("Saving screen clip…", systemImage: "hourglass").font(.caption).foregroundStyle(.secondary) }
             else if library.hasVideo(clip) {
-                let preparing = library.transcribingURL == clip.url || library.transcriptionQueue.contains(clip.url)
+                let preparing = library.transcribing.contains(clip.url) || library.transcriptionQueue.contains(clip.url)
                 Button { library.openVideo(clip) } label: { Label("Open screen clip", systemImage: "play.rectangle") }.disabled(preparing)
                 if preparing { Text("Preparing captions…").font(.caption).foregroundStyle(.secondary) }
                 else if CaptionFiles.readTiming(for: clip.url) == nil { Text("Captions aren’t available for this older screen clip.").font(.caption).foregroundStyle(.secondary) }
@@ -167,7 +182,7 @@ struct ClipLibraryView: View {
             Menu {
                 Button("Standard · 192 kbps") { library.makeStereoCopy(clip) }
                 Button("Compact · 96 kbps") { library.makeStereoCopy(clip, quality: .compact) }
-            } label: { Label("Make stereo copy", systemImage: "speaker.wave.2") }.disabled(library.isWorking)
+            } label: { Label("Make stereo copy", systemImage: "speaker.wave.2") }.disabled(library.stereoExports.contains(clip.url))
             Button {
                 renamingFiles = false
                 renameText = clip.displayTitle ?? (ClipTitles.hasDefaultFilename(clip.url) ? "" : clip.title)
@@ -178,11 +193,11 @@ struct ClipLibraryView: View {
                     renamingFiles = true
                     renameText = clip.url.deletingPathExtension().lastPathComponent
                     renaming = clip
-                }.disabled(library.isWorking || library.screenExports.contains(clip.url))
+                }.disabled(library.transcribing.contains(clip.url) || library.stereoExports.contains(clip.url) || library.screenExports.contains(clip.url))
             }
             Button { library.reveal(clip) } label: { Label("Show in Finder", systemImage: "folder") }
             Spacer()
-            Button(role: .destructive) { deleting = clip } label: { Label("Move to Trash…", systemImage: "trash") }.disabled(library.isWorking || library.screenExports.contains(clip.url))
+            Button(role: .destructive) { deleting = clip } label: { Label("Move to Trash…", systemImage: "trash") }.disabled(library.transcribing.contains(clip.url) || library.stereoExports.contains(clip.url) || library.screenExports.contains(clip.url))
         }.buttonStyle(.plain).padding(20)
     }
 }

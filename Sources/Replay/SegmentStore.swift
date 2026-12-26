@@ -248,7 +248,7 @@ final class SegmentStore {
     }
 
     /// Muxes already-compressed AAC packets into an M4A file without re-encoding.
-    static func export(snapshot: Snapshot, to url: URL) throws {
+    static func export(snapshot: Snapshot, to url: URL, progress: (Double) -> Void = { _ in }) throws {
         var format = snapshot.format
         var file: AudioFileID?
         // Keep incomplete files private and off the final path until fully finalized.
@@ -288,6 +288,7 @@ final class SegmentStore {
                 }
                 guard written == UInt32(end - start) else { throw ReplayError.message("Only part of the clip was written") }
                 packetIndex += Int64(written)
+                progress(Double(end) / Double(snapshot.packets.count))
             }
             let totalFrames = Int64(snapshot.packets.count) * 1024
             let remainder = totalFrames - Int64(snapshot.primingFrames) - snapshot.validFrames

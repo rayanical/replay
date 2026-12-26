@@ -78,12 +78,45 @@ import Darwin
      if let fallback = model.lastSaved, fallback != saved, !model.isSaving,
         !ClipLibrary.shared.screenExports.contains(fallback) {
       let recovered = try AVAudioFile(forReading: fallback)
-      guard model.isRunning, model.error?.contains("Audio saved, but screen replay failed") == true,
+      guard model.isRunning, model.error == nil, model.saveNotice?.contains("Audio saved, but screen replay failed") == true,
             recovered.processingFormat.channelCount == 3, recovered.length == 48_000,
             !FileManager.default.fileExists(atPath: fallback.appendingPathExtension("mov").path) else {
        fatalError("Failed video snapshot hid or damaged the saved audio")
       }
       print("A failed screen snapshot leaves the audio playable and recording active")
+      model.toggle()
+      let pauseDeadline = Date().addingTimeInterval(5)
+      while model.isFreezing && Date() < pauseDeadline { try await Task.sleep(for: .milliseconds(20)) }
+      precondition(!model.isRunning && model.hasFrozenHistory && model.canSave)
+      precondition(model.selectedDuration == min(model.quickSeconds, model.availableSeconds))
+      precondition(model.archiveHistoryTest() && model.previousSeconds > 0 && !model.canSave)
+      model.savePrevious()
+      let saveDeadline = Date().addingTimeInterval(5)
+      while model.isSaving && Date() < saveDeadline { try await Task.sleep(for: .milliseconds(20)) }
+      guard let previous = model.lastSaved, previous != fallback, model.previousSeconds > 0,
+            try AVAudioFile(forReading: previous).length > 2 * 48000 else {
+          fatalError("Failed video export lost previous audio")
+      }
+      model.discardPrevious()
+      precondition(model.previousSeconds == 0)
+      print("Paused history survived resume and video failure until explicit discard")
+
+      let next = try CaptureEngine(minutes: 1, mode: .flac) { _ in }
+      try next.configureTest(outputRate: 48000, micRate: 48000, systemStartNanos: nanos, micStartNanos: nanos)
+      for _ in 0..<30 { next.injectTest(system: silence, microphone: silence) }
+      model.configureScreenSaveTest(capture: next, screen: nil)
+      model.toggle()
+      let freezeDeadline = Date().addingTimeInterval(5)
+      while model.isFreezing && Date() < freezeDeadline { try await Task.sleep(for: .milliseconds(20)) }
+      precondition(model.canSave && model.archiveHistoryTest())
+      model.savePrevious()
+      let completeDeadline = Date().addingTimeInterval(5)
+      while model.isSaving && Date() < completeDeadline { try await Task.sleep(for: .milliseconds(20)) }
+      guard let complete = model.lastSaved, complete != previous, model.previousSeconds == 0,
+            model.justSaved, try AVAudioFile(forReading: complete).length > 2 * 48000 else {
+          fatalError("A successful save should release the previous session")
+      }
+      print("Silent FLAC history saves and releases the previous session")
       return
      }
      try await Task.sleep(nanoseconds: 100_000_000)

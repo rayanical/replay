@@ -18,8 +18,8 @@ import AppKit
         let pending = UserDefaults.standard.stringArray(forKey: "pendingAutomaticTranscriptions") ?? []
         guard urls.allSatisfy({ pending.contains($0.path) }) else { fatalError("In-flight jobs were not persisted") }
         let deadline = Date().addingTimeInterval(60)
-        while (library.isWorking || !library.transcriptionQueue.isEmpty) && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
-        guard !library.isWorking, library.transcriptionQueue.isEmpty, library.error == nil else { fatalError("Automatic transcription queue failed or timed out") }
+        while (!library.transcribing.isEmpty || !library.transcriptionQueue.isEmpty) && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+        guard library.transcribing.isEmpty, library.transcriptionQueue.isEmpty, library.error == nil else { fatalError("Automatic transcription queue failed or timed out") }
         guard urls.allSatisfy({ TranscriptFiles.read($0) != nil }) else { fatalError("Automatic transcription did not save each sidecar") }
         guard (UserDefaults.standard.stringArray(forKey: "pendingAutomaticTranscriptions") ?? []).isEmpty else { fatalError("Completed jobs were left pending") }
         print("Automatic transcription processes and persists queued clips")
@@ -34,13 +34,13 @@ import AppKit
         }
         let copy = SavedClip(url: retryURL, date: date, bytes: Int64(bytes), duration: 1)
         Self.transcribeAndWait(library, clip: copy)
-        guard library.error != nil, TranscriptFiles.read(retryURL) == nil,
+        guard library.clipErrors[retryURL] != nil, TranscriptFiles.read(retryURL) == nil,
               try AVAudioFile(forReading: retryURL).length == 16_000 else {
             fatalError("A failed transcript write affected the saved audio or was not reported")
         }
         try FileManager.default.removeItem(at: sidecar)
         Self.transcribeAndWait(library, clip: copy)
-        guard library.error == nil, TranscriptFiles.read(retryURL) != nil else {
+        guard library.clipErrors[retryURL] == nil, TranscriptFiles.read(retryURL) != nil else {
             fatalError("Transcript retry did not produce a valid sidecar")
         }
         print("A failed transcript write preserves playable audio and can be retried")
@@ -49,7 +49,7 @@ import AppKit
     private static func transcribeAndWait(_ library: ClipLibrary, clip: SavedClip) {
         library.transcribe(clip, using: .apple)
         let deadline = Date().addingTimeInterval(60)
-        while library.isWorking && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
-        guard !library.isWorking else { fatalError("Transcription retry test timed out") }
+        while !library.transcribing.isEmpty && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+        guard library.transcribing.isEmpty else { fatalError("Transcription retry test timed out") }
     }
 }
