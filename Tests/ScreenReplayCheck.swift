@@ -18,7 +18,8 @@ enum ReplayError: LocalizedError { case message(String); var errorDescription: S
   let pcm = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: samples)!; pcm.frameLength = samples
   for i in 0..<Int(samples) { pcm.floatChannelData![0][i] = i >= (shifted ? 134400 : 144000) ? 0.4 : 0; pcm.floatChannelData![1][i] = 0; pcm.floatChannelData![2][i] = 0 }
   do { let file = try AVAudioFile(forWriting: audioURL, settings: [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: rate, AVNumberOfChannelsKey: 3, AVChannelLayoutKey: Data(bytes: layout.layout, count: MemoryLayout<AudioChannelLayout>.size), AVEncoderBitRateKey: 192000], commonFormat: .pcmFormatFloat32, interleaved: false); try file.write(from: pcm) }
-  let recorder = try ScreenReplay(minutes: 1) { message in fputs("screen test failed: \(message)\n", stderr) }
+  let screenFormat: ScreenReplay.Format = CommandLine.arguments.contains("--hevc") ? .hevc : .h264
+  let recorder = try ScreenReplay(minutes: 1, format: screenFormat) { message in fputs("screen test failed: \(message)\n", stderr) }
   defer { if recorder.existsTest() { recorder.stopAndWait() } }
   recorder.configureTest(width: 320, height: 180)
   let base = CMClockGetTime(CMClockGetHostTimeClock()).seconds
@@ -40,6 +41,9 @@ enum ReplayError: LocalizedError { case message(String); var errorDescription: S
   let asset = AVURLAsset(url: output)
   let videoTracks = try await asset.loadTracks(withMediaType: .video)
   guard videoTracks.count == 1, try await asset.loadTracks(withMediaType: .audio).count == 1 else { fatalError("Missing exported video or audio") }
+  let descriptions = try await videoTracks[0].load(.formatDescriptions)
+  let expectedCodec = screenFormat == .hevc ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264
+  precondition(!descriptions.isEmpty && descriptions.allSatisfy { CMFormatDescriptionGetMediaSubType($0) == expectedCodec })
   let seconds = try await asset.load(.duration).seconds
   guard abs(seconds - 6) < 0.2 else { fatalError("Wrong duration: \(seconds)") }
   let reader = try AVAssetReader(asset: asset)

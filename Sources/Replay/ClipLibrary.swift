@@ -27,6 +27,7 @@ final class ClipLibrary: NSObject, ObservableObject, AVAudioPlayerDelegate, NSWi
     @Published var transcriptStatus: String?
     @Published var transcriptClip: URL?
     @Published private(set) var transcriptIndex: [URL: TranscriptDocument] = [:]
+    private(set) var exactSearchIndex: [URL: Set<UInt32>] = [:]
     @Published private(set) var transcriptionQueue: [URL] = []
     @Published private(set) var transcribingURL: URL?
     @Published var screenExports: Set<URL> = []
@@ -38,6 +39,30 @@ final class ClipLibrary: NSObject, ObservableObject, AVAudioPlayerDelegate, NSWi
     private var playbackTimer: Timer?
     private var window: NSWindow?
     private var refreshGeneration = 0
+    private let refreshQueue = DispatchQueue(label: "timefold.library.refresh", qos: .utility)
+    private struct FileStamp: Equatable {
+        let size: Int64
+        let modified: Date
+        let inode: UInt64
+
+        static func read(_ url: URL) -> FileStamp? {
+            var info = stat()
+            guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
+            let time = info.st_mtimespec
+            let date = Date(timeIntervalSince1970: Double(time.tv_sec) + Double(time.tv_nsec) / 1e9)
+            return FileStamp(size: info.st_size, modified: date, inode: info.st_ino)
+        }
+    }
+    private struct CachedClip {
+        let audio: FileStamp
+        let transcript: FileStamp?
+        let title: FileStamp?
+        let clip: SavedClip
+        let document: TranscriptDocument?
+        let trigrams: Set<UInt32>?
+    }
+    // Accessed only on refreshQueue.
+    private var refreshCache: [URL: CachedClip] = [:]
     private var directory: URL { ReplayModel.shared.clipsDirectory }
 
     func open() {
@@ -58,26 +83,58 @@ final class ClipLibrary: NSObject, ObservableObject, AVAudioPlayerDelegate, NSWi
     }
     func refresh() {
         refreshGeneration += 1; let generation = refreshGeneration; let directory = directory
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            let keys: Set<URLResourceKey> = [.isRegularFileKey, .contentModificationDateKey, .fileSizeKey]
-            let urls = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles])) ?? []
-            let result: [SavedClip] = urls.filter { $0.pathExtension.lowercased() == "m4a" }.compactMap { url in
-                guard let info = try? url.resourceValues(forKeys: keys), info.isRegularFile == true,
-                      let file = try? AVAudioFile(forReading: url), file.processingFormat.sampleRate > 0 else { return nil }
-                return SavedClip(url: url, date: info.contentModificationDate ?? .distantPast, bytes: Int64(info.fileSize ?? 0), duration: Double(file.length) / file.processingFormat.sampleRate)
-            }.sorted { $0.date > $1.date }
-            let transcripts = Dictionary(uniqueKeysWithValues: result.compactMap { clip in TranscriptFiles.read(clip.url).map { (clip.url, $0) } })
-            let titledClips = result.map { clip in
-                var titled = clip
-                titled.displayTitle = ClipTitles.read(for: clip.url)
-                if titled.displayTitle == nil, ClipTitles.hasDefaultFilename(clip.url), let transcript = transcripts[clip.url] {
-                    titled.displayTitle = ClipTitles.fallback(for: transcript)
+        refreshQueue.async { [weak self] in
+            guard let self else { return }
+            let urls = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [], options: [.skipsHiddenFiles])) ?? []
+            var nextCache: [URL: CachedClip] = [:]
+            for url in urls where url.pathExtension.lowercased() == "m4a" {
+                guard let audio = FileStamp.read(url) else { continue }
+                let transcript = FileStamp.read(TranscriptFiles.url(for: url))
+                let title = FileStamp.read(ClipTitles.url(for: url))
+                let previous = self.refreshCache[url]
+                let base: SavedClip
+                if let previous, previous.audio == audio {
+                    base = previous.clip
+                } else {
+                    guard let file = try? AVAudioFile(forReading: url), file.processingFormat.sampleRate > 0 else { continue }
+                    base = SavedClip(url: url, date: audio.modified, bytes: audio.size, duration: Double(file.length) / file.processingFormat.sampleRate)
                 }
-                return titled
+                let document: TranscriptDocument?
+                let trigrams: Set<UInt32>?
+                if let previous, previous.transcript == transcript {
+                    document = previous.document
+                    trigrams = previous.trigrams
+                } else {
+                    document = transcript == nil ? nil : TranscriptFiles.read(url)
+                    trigrams = document.flatMap(TranscriptSearch.trigrams)
+                }
+                var clip = base
+                if let previous, previous.title == title, previous.transcript == transcript {
+                    clip.displayTitle = previous.clip.displayTitle
+                } else {
+                    clip.displayTitle = title == nil ? nil : ClipTitles.read(for: url)
+                    if clip.displayTitle == nil, ClipTitles.hasDefaultFilename(url), let document {
+                        clip.displayTitle = ClipTitles.fallback(for: document)
+                    }
+                }
+                nextCache[url] = CachedClip(audio: audio, transcript: transcript, title: title, clip: clip, document: document, trigrams: trigrams)
             }
-            DispatchQueue.main.async { [weak self] in guard let self, self.refreshGeneration == generation else { return }; self.clips = titledClips; self.transcriptIndex = transcripts; if let selected = self.selected, !result.contains(where: { $0.url == selected }) { self.selected = nil } }
+            self.refreshCache = nextCache
+            let result = urls.compactMap { nextCache[$0]?.clip }.sorted { $0.date > $1.date }
+            let transcripts = nextCache.compactMapValues(\.document)
+            let index = nextCache.compactMapValues(\.trigrams)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.refreshGeneration == generation else { return }
+                self.clips = result
+                self.exactSearchIndex = index
+                self.transcriptIndex = transcripts
+                if let selected = self.selected, !result.contains(where: { $0.url == selected }) {
+                    self.selected = nil
+                }
+            }
         }
     }
+
     private func loadPlayer(_ clip: SavedClip) throws -> AVAudioPlayer {
         if loaded == clip.url, let player { return player }
         stopPlayback()
@@ -196,6 +253,7 @@ final class ClipLibrary: NSObject, ObservableObject, AVAudioPlayerDelegate, NSWi
                 do { try CaptionFiles.synchronize(for: clip.url) }
                 catch { self?.error = "Transcript saved, but captions could not be prepared: \(error.localizedDescription)" }
                 if self?.transcriptClip == clip.url { self?.transcript = result }
+                self?.exactSearchIndex.removeValue(forKey: clip.url)
                 self?.transcriptIndex[clip.url] = result
                 self?.refresh()
                 self?.suggestTitle(for: clip, transcript: result)
@@ -294,10 +352,10 @@ final class ClipLibrary: NSObject, ObservableObject, AVAudioPlayerDelegate, NSWi
         } else if !NSWorkspace.shared.open(video) { error = "Could not open the screen clip." }
     }
     func hasVideo(_ clip: SavedClip) -> Bool { FileManager.default.fileExists(atPath: clip.url.appendingPathExtension("mov").path) }
-    func makeStereoCopy(_ clip: SavedClip) {
+    func makeStereoCopy(_ clip: SavedClip, quality: ClipOperations.StereoQuality = .standard) {
         guard !isWorking else { return }; isWorking = true; error = nil; message = nil
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let result = Result { try ClipOperations.stereoCopy(of: clip.url) }
+            let result = Result { try ClipOperations.stereoCopy(of: clip.url, quality: quality) }
             DispatchQueue.main.async { [weak self] in self?.finish(result, message: "Stereo copy saved") }
         }
     }

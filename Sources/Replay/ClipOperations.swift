@@ -15,14 +15,19 @@ enum ClipOperations {
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: staged.path)
         try FileManager.default.moveItem(at: staged, to: final)
     }
-    static func stereoCopy(of source: URL) throws -> URL {
-        let destination = try makeDestination(for: source, suffix: "Stereo")
+    enum StereoQuality: Int {
+        case standard = 192_000
+        case compact = 96_000
+    }
+
+    static func stereoCopy(of source: URL, quality: StereoQuality = .standard) throws -> URL {
+        let destination = try makeDestination(for: source, suffix: quality == .compact ? "Compact Stereo" : "Stereo")
         defer { try? FileManager.default.removeItem(at: destination.directory) }
-        try renderStereo(source, to: destination.staged)
+        try renderStereo(source, to: destination.staged, quality: quality)
         try finish(destination.staged, final: destination.final)
         return destination.final
     }
-    private static func renderStereo(_ source: URL, to destination: URL) throws {
+    private static func renderStereo(_ source: URL, to destination: URL, quality: StereoQuality) throws {
         let file = try AVAudioFile(forReading: source, commonFormat: .pcmFormatFloat32, interleaved: false)
         guard file.length > 0, let stereo = AVAudioFormat(standardFormatWithSampleRate: file.processingFormat.sampleRate, channels: 2) else { throw ReplayError.message("This clip has no audio.") }
         let engine = AVAudioEngine(), player = AVAudioPlayerNode()
@@ -30,7 +35,7 @@ enum ClipOperations {
         engine.mainMixerNode.outputVolume = 0.7
         try engine.enableManualRenderingMode(.offline, format: stereo, maximumFrameCount: 4096)
         try engine.start(); defer { engine.stop() }
-        let settings: [String: Any] = [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: stereo.sampleRate, AVNumberOfChannelsKey: 2, AVEncoderBitRateKey: 192_000]
+        let settings: [String: Any] = [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: stereo.sampleRate, AVNumberOfChannelsKey: 2, AVEncoderBitRateKey: quality.rawValue]
         let output = try AVAudioFile(forWriting: destination, settings: settings, commonFormat: .pcmFormatFloat32, interleaved: false)
         let buffer = AVAudioPCMBuffer(pcmFormat: stereo, frameCapacity: 4096)!
         player.scheduleFile(file, at: nil); player.play()

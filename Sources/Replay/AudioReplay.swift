@@ -99,7 +99,16 @@ struct ReplayMenu: View {
             if let error = model.error { Label(error, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
             HStack { Text("Keep history"); Spacer(); Picker("Keep history", selection: $model.minutes) { ForEach(1...60, id: \.self) { Text("\($0) min").tag($0) } }.labelsHidden().frame(width: 105) }
             Toggle("Screen replay", isOn: Binding(get: { model.screenEnabled }, set: { model.setScreenEnabled($0) })).disabled(model.screenStarting)
-            if model.screenEnabled { Text("Main display · up to 1080p at 15 fps · temporary disk history").font(.caption).foregroundStyle(.secondary) }
+            if model.screenEnabled {
+                Picker("Screen format", selection: $model.screenFormat) {
+                    Text("H.264 · Compatible").tag(ScreenReplay.Format.h264)
+                    Text("HEVC · Smaller").tag(ScreenReplay.Format.hevc)
+                }
+                Text(model.screenIsRecording || model.screenStarting
+                     ? "Format changes apply next time screen replay starts."
+                     : "Main display · up to 1080p at 15 fps · temporary disk history")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             if let screenStatus = model.screenStatus, screenStatus != "Screen replay on" { Text(screenStatus).font(.caption).foregroundStyle(.secondary) }
             HStack { Text("Buffer mode"); Spacer(); Picker("Buffer mode", selection: Binding(get: { model.bufferMode }, set: { model.setBufferMode($0) })) { ForEach(BufferMode.allCases, id: \.self) { Text($0.label).tag($0) } }.labelsHidden().disabled(model.isChangingMode || model.isStarting) }
             Divider()

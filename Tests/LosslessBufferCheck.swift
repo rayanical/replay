@@ -3,6 +3,20 @@ import FLACCore
 
 @main struct LosslessBufferCheck {
     static func main() throws {
+        let fallback = LosslessBuffer(mode: .flac, minutes: 1)
+        var seed: UInt32 = 123
+        func noise() -> [Float] {
+            (0..<240_000).map { _ in
+                seed = seed &* 1664525 &+ 1013904223
+                return Float(Int16(truncatingIfNeeded: seed >> 16)) / 32768
+            }
+        }
+        try fallback.append(left: noise(), right: noise(), mic: noise(), count: 240_000)
+        try fallback.appendSilence(frames: 240_000)
+        let blocks = try fallback.snapshot(minutes: 1).blocks
+        precondition(blocks.count == 2 && blocks[0].mode == .pcm && blocks[0].bytes.count == 1_440_000)
+        precondition(blocks[1].mode == .flac && blocks[1].bytes.count <= 16)
+
         let buffer = LosslessBuffer(mode: .flac, minutes: 1)
         for second in 0..<72 {
             if second == 17 { try buffer.setMode(.pcm) }

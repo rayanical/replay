@@ -6,6 +6,12 @@ import CoreMedia
 
 /// A video-only, disk-backed rolling buffer. The audio recorder remains separate.
 final class ScreenReplay: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
+    enum Format: String {
+        case h264, hevc
+        var codec: AVVideoCodecType { self == .hevc ? .hevc : .h264 }
+        var bitRate: Int { self == .hevc ? 1_500_000 : 3_000_000 }
+    }
+    private let format: Format
     fileprivate struct Segment { let url: URL; let start: Double; let end: Double }
     struct Snapshot {
         let directory: URL
@@ -46,8 +52,9 @@ final class ScreenReplay: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
             .appendingPathComponent("Timefold/ScreenReplay", isDirectory: true)
     }()
 
-    init(minutes: Int, onError: @escaping (String) -> Void) throws {
+    init(minutes: Int, format: Format = .h264, onError: @escaping (String) -> Void) throws {
         retention = Double(max(1, min(minutes, 60)) * 60)
+        self.format = format
         self.onError = onError
         directory = Self.root.appendingPathComponent("session-" + UUID().uuidString, isDirectory: true)
         super.init()
@@ -143,7 +150,7 @@ final class ScreenReplay: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
     private func makeWriter(_ sample: CMSampleBuffer, time: Double) throws -> Writer {
         let url = directory.appendingPathComponent(UUID().uuidString + ".mov")
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
-        let settings: [String: Any] = [AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: width, AVVideoHeightKey: height, AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: 3_000_000, AVVideoMaxKeyFrameIntervalKey: 30, AVVideoAllowFrameReorderingKey: false]]
+        let settings: [String: Any] = [AVVideoCodecKey: format.codec, AVVideoWidthKey: width, AVVideoHeightKey: height, AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: format.bitRate, AVVideoMaxKeyFrameIntervalKey: 30, AVVideoAllowFrameReorderingKey: false]]
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
         input.expectsMediaDataInRealTime = true
         guard writer.canAdd(input) else { throw ReplayError.message("Screen video encoder unavailable.") }

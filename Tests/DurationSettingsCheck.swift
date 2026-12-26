@@ -10,11 +10,14 @@ import Foundation
     model.minutes = 61; precondition(model.minutes == 60)
     model.minutes = 15; model.quickSeconds = 30
     model.automaticallyTranscribe = false; model.setBufferMode(.pcm); model.setScreenEnabled(true)
+    model.screenFormat = .hevc
     model.failScreenReplayTest()
     precondition(model.screenEnabled && !model.screenIsRecording && model.screenStatus?.contains("unavailable") == true)
     let relaunched = ReplayModel()
     precondition(relaunched.screenEnabled && relaunched.minutes == 15 && relaunched.quickSeconds == 30)
     precondition(!relaunched.automaticallyTranscribe && relaunched.bufferMode == .pcm)
+    precondition(relaunched.screenFormat == .hevc)
+    relaunched.screenFormat = .h264
     relaunched.setScreenEnabled(false)
     precondition(!ReplayModel().screenEnabled)
     print("Preferences survive restart and screen failure; explicit disable persists")

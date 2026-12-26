@@ -10,12 +10,19 @@ enum ReplayError: LocalizedError { case message(String); var errorDescription: S
   let url = dir.appendingPathComponent("clip.caf")
   let layout = AVAudioChannelLayout(layoutTag: kAudioChannelLayoutTag_MPEG_3_0_B)!
   let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, interleaved: false, channelLayout: layout)
-  let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 16000)!; buffer.frameLength = 16000
-  for i in 0..<16000 { buffer.floatChannelData![0][i] = 0.2; buffer.floatChannelData![1][i] = 0.6; buffer.floatChannelData![2][i] = 0.4 }
+  let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 40000)!; buffer.frameLength = 40000
+  for i in 0..<40000 { buffer.floatChannelData![0][i] = 0.2; buffer.floatChannelData![1][i] = 0.6; buffer.floatChannelData![2][i] = 0.4 }
   do { let file = try AVAudioFile(forWriting: url, settings: format.settings, commonFormat: .pcmFormatFloat32, interleaved: false); try file.write(from: buffer) }
   guard try TranscriptAudio.sources(url) == ["Microphone", "Computer audio"] else { fatalError("Incorrect source labels") }
   let mic = try TranscriptAudio.samples(url, source: "Microphone"); let system = try TranscriptAudio.samples(url, source: "Computer audio")
-  guard abs(mic.count - 16000) < 64, abs(system.count - 16000) < 64, abs(mic[8000]-0.2) < 0.01, abs(system[8000]-0.5) < 0.01 else { fatalError("Source audio was not preserved") }
+  guard abs(mic.count - 40000) < 64, abs(system.count - 40000) < 64, abs(mic[8000]-0.2) < 0.01, abs(system[8000]-0.5) < 0.01 else { fatalError("Source audio was not preserved") }
+  let reader = try TranscriptAudioReader(url, source: "Computer audio")
+  var streamed = [Float]()
+  while let chunk = try reader.next() {
+   guard chunk.frameLength <= 16064, let data = chunk.floatChannelData else { fatalError("Invalid streaming buffer") }
+   streamed.append(contentsOf: UnsafeBufferPointer(start: data[0], count: Int(chunk.frameLength)))
+  }
+  guard streamed == system else { fatalError("Streaming changed converted samples") }
   let doc = TranscriptDocument(version: 1, engine: "test", created: Date(), segments: [.init(source: "Microphone", start: 0, end: 1, text: "test")])
   try TranscriptFiles.write(doc, for: url)
   guard TranscriptFiles.read(url)?.segments.first?.text == "test" else { fatalError("Transcript round trip failed") }

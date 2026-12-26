@@ -17,6 +17,7 @@ struct ClipLibraryView: View {
     @State private var isScrubbing = false
     @State private var scrubPosition: Double = 0
     var body: some View {
+        let filteredClips = self.filteredClips
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .center) {
                 VStack(alignment: .leading, spacing: 3) { Text("Your Clips").font(.title2.weight(.semibold)); Text("Saved moments, ready when you need them.").font(.subheadline).foregroundStyle(.secondary) }
@@ -120,7 +121,12 @@ struct ClipLibraryView: View {
     private var filteredClips: [SavedClip] {
         let term = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !term.isEmpty else { return library.clips }
-        return library.clips.filter { $0.title.localizedStandardContains(term) || !hits($0).isEmpty }
+        let key = TranscriptSearch.searchKey(term)
+        return library.clips.filter { clip in
+            if clip.title.localizedStandardContains(term) { return true }
+            if let key, let grams = library.exactSearchIndex[clip.url], !grams.contains(key) { return false }
+            return !hits(clip).isEmpty
+        }
     }
     private func details(_ clip: SavedClip) -> some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -158,7 +164,10 @@ struct ClipLibraryView: View {
                 else if CaptionFiles.readTiming(for: clip.url) == nil { Text("Captions aren’t available for this older screen clip.").font(.caption).foregroundStyle(.secondary) }
                 else if library.transcriptIndex[clip.url] == nil { Text("Transcribe this clip to add captions.").font(.caption).foregroundStyle(.secondary) }
             }
-            Button { library.makeStereoCopy(clip) } label: { Label("Make stereo copy", systemImage: "speaker.wave.2") }.disabled(library.isWorking)
+            Menu {
+                Button("Standard · 192 kbps") { library.makeStereoCopy(clip) }
+                Button("Compact · 96 kbps") { library.makeStereoCopy(clip, quality: .compact) }
+            } label: { Label("Make stereo copy", systemImage: "speaker.wave.2") }.disabled(library.isWorking)
             Button {
                 renamingFiles = false
                 renameText = clip.displayTitle ?? (ClipTitles.hasDefaultFilename(clip.url) ? "" : clip.title)

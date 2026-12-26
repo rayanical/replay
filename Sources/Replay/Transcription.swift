@@ -25,6 +25,31 @@ struct TranscriptDocument: Codable {
     let segments: [TranscriptSegment]
 }
 enum TranscriptSearch {
+    // Non-ASCII documents and queries bypass the filter to preserve Foundation matching semantics.
+    static func trigrams(_ document: TranscriptDocument) -> Set<UInt32>? {
+        let groups = Dictionary(grouping: document.segments, by: \.source)
+        var result = Set<UInt32>()
+        for segments in groups.values {
+            let bytes = Array(segments.sorted { $0.start < $1.start }.map(\.text).joined(separator: " ").utf8)
+            guard bytes.allSatisfy({ $0 < 128 }) else { return nil }
+            guard bytes.count >= 3 else { continue }
+            for i in 0..<(bytes.count - 2) {
+                result.insert(trigram(bytes[i], bytes[i + 1], bytes[i + 2]))
+            }
+        }
+        return result
+    }
+
+    private static func trigram(_ a: UInt8, _ b: UInt8, _ c: UInt8) -> UInt32 {
+        func lower(_ v: UInt8) -> UInt32 { UInt32((65...90).contains(v) ? v + 32 : v) }
+        return (lower(a) << 16) | (lower(b) << 8) | lower(c)
+    }
+
+    static func searchKey(_ query: String) -> UInt32? {
+        let bytes = Array(query.trimmingCharacters(in: .whitespacesAndNewlines).utf8)
+        return bytes.count >= 3 && bytes.allSatisfy({ $0 < 128 }) ? trigram(bytes[0], bytes[1], bytes[2]) : nil
+    }
+
     struct Hit {
         let segment: TranscriptSegment
         let seconds: Double
@@ -146,49 +171,80 @@ enum TranscriptAudio {
         return file.processingFormat.channelCount == 3 ? ["Microphone", "Computer audio"] : ["Mixed audio"]
     }
     static func samples(_ url: URL, source: String) throws -> [Float] {
-        let file = try AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: false)
-        let rate = file.processingFormat.sampleRate
-        guard rate > 0, file.length <= AVAudioFramePosition(rate * 3700),
-              let inputFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate, channels: 1, interleaved: false),
-              let outputFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false),
-              let converter = AVAudioConverter(from: inputFormat, to: outputFormat) else { throw ReplayError.message("This clip’s audio format or duration isn’t supported.") }
-        var samples = [Float](); samples.reserveCapacity(Int(Double(file.length) * 16000 / rate) + 1024)
-        let channels = Int(file.processingFormat.channelCount)
-        while file.framePosition < file.length {
-            try Task.checkCancellation()
-            guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 8192),
-                  let mono = AVAudioPCMBuffer(pcmFormat: inputFormat, frameCapacity: 8192) else { throw ReplayError.message("Could not allocate audio buffer.") }
-            try file.read(into: buffer)
-            guard let input = buffer.floatChannelData, let output = mono.floatChannelData, buffer.frameLength > 0 else { break }
-            mono.frameLength = buffer.frameLength
-            for i in 0..<Int(buffer.frameLength) {
-                if source == "Microphone" || channels == 1 { output[0][i] = input[0][i] }
-                else { let a = source == "Computer audio" ? 1 : 0; let b = min(a + 1, channels - 1); output[0][i] = (input[a][i] + input[b][i]) * 0.5 }
+        let reader = try TranscriptAudioReader(url, source: source)
+        var samples = [Float]()
+        samples.reserveCapacity(reader.estimatedSampleCount)
+        while let buffer = try reader.next() {
+            if let data = buffer.floatChannelData {
+                samples.append(contentsOf: UnsafeBufferPointer(start: data[0], count: Int(buffer.frameLength)))
             }
-            var supplied = false
-            repeat {
-                let capacity = AVAudioFrameCount(ceil(Double(mono.frameLength) * 16000 / rate) + 64)
-                guard let converted = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: capacity) else { throw ReplayError.message("Could not allocate audio buffer.") }
-                var failure: NSError?
-                let status = converter.convert(to: converted, error: &failure) { _, state in
-                    if supplied { state.pointee = .noDataNow; return nil }
-                    supplied = true; state.pointee = .haveData; return mono
-                }
-                if let failure { throw failure }
-                if let data = converted.floatChannelData { samples.append(contentsOf: UnsafeBufferPointer(start: data[0], count: Int(converted.frameLength))) }
-                if status != .haveData { break }
-            } while true
-        }
-        // Drain the sample-rate converter's filter tail.
-        while true {
-            guard let output = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: 256) else { break }
-            var failure: NSError?
-            let status = converter.convert(to: output, error: &failure) { _, state in state.pointee = .endOfStream; return nil }
-            if let failure { throw failure }
-            if let data = output.floatChannelData { samples.append(contentsOf: UnsafeBufferPointer(start: data[0], count: Int(output.frameLength))) }
-            if status == .endOfStream || output.frameLength == 0 { break }
         }
         return samples
+    }
+}
+
+/// Pulls converted buffers on demand, keeping converter state across input blocks.
+final class TranscriptAudioReader {
+    private let file: AVAudioFile
+    private let inputFormat: AVAudioFormat
+    private let outputFormat: AVAudioFormat
+    private let converter: AVAudioConverter
+    private let source: String
+    private let rate: Double
+    private let inputFrames: AVAudioFrameCount
+    var estimatedSampleCount: Int { Int(Double(file.length) * 16000 / rate) + 1024 }
+    private var mono: AVAudioPCMBuffer?
+    private var supplied = false
+    private var draining = false
+    private var finished = false
+
+    init(_ url: URL, source: String) throws {
+        file = try AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: false)
+        rate = file.processingFormat.sampleRate
+        guard rate >= 1, file.length <= AVAudioFramePosition(rate * 3700),
+              let input = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate, channels: 1, interleaved: false),
+              let output = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false),
+              let converter = AVAudioConverter(from: input, to: output) else { throw ReplayError.message("This clip’s audio format or duration isn’t supported.") }
+        inputFrames = AVAudioFrameCount(min(rate, 96_000))
+        inputFormat = input; outputFormat = output; self.converter = converter; self.source = source
+    }
+
+    func next() throws -> AVAudioPCMBuffer? {
+        while !finished {
+            try Task.checkCancellation()
+            if !draining && mono == nil {
+                if file.framePosition >= file.length { draining = true; continue }
+                guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: inputFrames),
+                      let nextMono = AVAudioPCMBuffer(pcmFormat: inputFormat, frameCapacity: inputFrames) else { throw ReplayError.message("Could not allocate audio buffer.") }
+                try file.read(into: buffer)
+                guard let input = buffer.floatChannelData, let output = nextMono.floatChannelData, buffer.frameLength > 0 else { draining = true; continue }
+                nextMono.frameLength = buffer.frameLength
+                let channels = Int(file.processingFormat.channelCount)
+                let count = Int(buffer.frameLength)
+                if source == "Microphone" || channels == 1 {
+                    output[0].update(from: input[0], count: count)
+                } else {
+                    let left = source == "Computer audio" ? 1 : 0
+                    let right = min(left + 1, channels - 1)
+                    for i in 0..<count { output[0][i] = (input[left][i] + input[right][i]) * 0.5 }
+                }
+                mono = nextMono; supplied = false
+            }
+            let capacity = draining ? 256 : AVAudioFrameCount(ceil(Double(inputFrames) * 16000 / rate) + 64)
+            guard let converted = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: capacity) else { throw ReplayError.message("Could not allocate audio buffer.") }
+            var failure: NSError?
+            let status = converter.convert(to: converted, error: &failure) { _, state in
+                if self.draining { state.pointee = .endOfStream; return nil }
+                if self.supplied { state.pointee = .noDataNow; return nil }
+                self.supplied = true; state.pointee = .haveData; return self.mono
+            }
+            if let failure { throw failure }
+            if draining {
+                if status == .endOfStream || converted.frameLength == 0 { finished = true }
+            } else if status != .haveData { mono = nil }
+            if converted.frameLength > 0 { return converted }
+        }
+        return nil
     }
 }
 
@@ -205,8 +261,8 @@ enum Transcription {
         }
         for source in sources {
             try Task.checkCancellation(); progress("Transcribing \(source.lowercased())…")
-            let samples = try TranscriptAudio.samples(url, source: source)
             if engine == .parakeet, let parakeet {
+                let samples = try TranscriptAudio.samples(url, source: source)
                 var state = try TdtDecoderState()
                 let result = try await parakeet.transcribe(samples, decoderState: &state)
                 let words = buildWordTimings(from: result.tokenTimings ?? [])
@@ -216,13 +272,13 @@ enum Transcription {
                 }
             } else {
                 guard #available(macOS 26.0, *) else { throw ReplayError.message("Apple transcription requires macOS 26 or later. Try Parakeet.") }
-                segments += try await apple(samples: samples, source: source)
+                segments += try await apple(url: url, source: source)
             }
         }
         return TranscriptDocument(version: 1, engine: engine.rawValue, created: Date(), segments: segments.sorted { $0.start < $1.start })
     }
     @available(macOS 26.0, *)
-    private static func apple(samples: [Float], source: String) async throws -> [TranscriptSegment] {
+    private static func apple(url: URL, source: String) async throws -> [TranscriptSegment] {
         guard SpeechTranscriber.isAvailable, let locale = await SpeechTranscriber.supportedLocale(equivalentTo: Locale.current) else { throw ReplayError.message("Apple transcription isn’t available for your language on this Mac.") }
         let transcriber = SpeechTranscriber(locale: locale, transcriptionOptions: [], reportingOptions: [], attributeOptions: [.audioTimeRange])
         if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) { try await request.downloadAndInstall() }
@@ -230,7 +286,7 @@ enum Transcription {
         guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber]),
               format.commonFormat == .pcmFormatInt16, format.channelCount == 1, format.sampleRate == 16000 else { throw ReplayError.message("This Mac needs an unsupported Apple speech audio format. Try Parakeet.") }
         try await analyzer.prepareToAnalyze(in: format)
-        let cursor = AppleAudioCursor(samples: samples, format: format)
+        let cursor = AppleAudioCursor(reader: try TranscriptAudioReader(url, source: source), format: format)
         let stream = AsyncStream<AnalyzerInput>(unfolding: { await cursor.next() })
         let results = Task { () throws -> [TranscriptSegment] in
             var output = [TranscriptSegment]()
@@ -247,27 +303,30 @@ enum Transcription {
             }
             return output
         }
-        do { _ = try await analyzer.analyzeSequence(stream); try await analyzer.finalizeAndFinishThroughEndOfInput(); return try await results.value }
+        do { _ = try await analyzer.analyzeSequence(stream); try await analyzer.finalizeAndFinishThroughEndOfInput(); try await cursor.checkError(); return try await results.value }
         catch { results.cancel(); await analyzer.cancelAndFinishNow(); throw error }
     }
 }
 
 @available(macOS 26.0, *)
 private actor AppleAudioCursor {
-    let samples: [Float]
+    let reader: TranscriptAudioReader
     let format: AVAudioFormat
-    var offset = 0
-    init(samples: [Float], format: AVAudioFormat) { self.samples = samples; self.format = format }
+    var failure: Error?
+    init(reader: TranscriptAudioReader, format: AVAudioFormat) { self.reader = reader; self.format = format }
+    func checkError() throws { if let failure { throw failure } }
     func next() -> AnalyzerInput? {
-        guard !Task.isCancelled, offset < samples.count else { return nil }
-        let count = min(16000, samples.count - offset)
-        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(count)), let data = buffer.int16ChannelData else { return nil }
-        buffer.frameLength = AVAudioFrameCount(count)
-        for index in 0..<count {
-            let sample = samples[offset + index]
-            data[0][index] = sample.isFinite ? Int16((max(-1, min(1, sample)) * 32767).rounded()) : 0
-        }
-        offset += count
-        return AnalyzerInput(buffer: buffer)
+        do {
+            guard let samples = try reader.next() else { return nil }
+            guard let input = samples.floatChannelData,
+                  let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: samples.frameLength),
+                  let data = buffer.int16ChannelData else { throw ReplayError.message("Could not allocate audio buffer.") }
+            buffer.frameLength = samples.frameLength
+            for index in 0..<Int(samples.frameLength) {
+                let sample = input[0][index]
+                data[0][index] = sample.isFinite ? Int16((max(-1, min(1, sample)) * 32767).rounded()) : 0
+            }
+            return AnalyzerInput(buffer: buffer)
+        } catch { failure = error; return nil }
     }
 }

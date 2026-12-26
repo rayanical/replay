@@ -19,6 +19,9 @@ final class ReplayModel: ObservableObject {
     @Published var isStarting = false
     @Published var isSaving = false
     @Published private(set) var screenEnabled = UserDefaults.standard.bool(forKey: "screenReplayEnabled")
+    @Published var screenFormat = ScreenReplay.Format(rawValue: UserDefaults.standard.string(forKey: "screenFormat") ?? "") ?? .h264 {
+        didSet { UserDefaults.standard.set(screenFormat.rawValue, forKey: "screenFormat") }
+    }
     @Published private(set) var screenStarting = false
     @Published private(set) var screenStatus: String?
     var screenIsRecording: Bool { screenReplay != nil && !screenStarting && isRunning }
@@ -318,7 +321,7 @@ final class ReplayModel: ObservableObject {
             guard let self else { return }
             var recorder: ScreenReplay?
             do {
-                let next = try ScreenReplay(minutes: self.minutes) { [weak self] message in
+                let next = try ScreenReplay(minutes: self.minutes, format: self.screenFormat) { [weak self] message in
                     DispatchQueue.main.async { [weak self] in
                         guard let self, self.screenGeneration == token else { return }
                         self.screenCaptureFailed(message)

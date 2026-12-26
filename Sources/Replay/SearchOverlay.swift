@@ -15,10 +15,12 @@ struct ClipSearchResult: Identifiable {
 }
 
 enum ClipMomentSearch {
-    static func find(_ query: String, clips: [SavedClip], documents: [URL: TranscriptDocument]) -> [ClipSearchResult] {
+    static func find(_ query: String, clips: [SavedClip], documents: [URL: TranscriptDocument], index: [URL: Set<UInt32>] = [:]) -> [ClipSearchResult] {
+        let key = TranscriptSearch.searchKey(query)
         var results: [ClipSearchResult] = []
-        for clip in clips {
+        for (position, clip) in clips.enumerated() {
             guard !Task.isCancelled else { return [] }
+            if position > 0, let key, let grams = index[clip.url], !grams.contains(key) { continue }
             guard let document = documents[clip.url] else { continue }
             for hit in TranscriptSearch.hits(document, query: query) {
                 let source = hit.segment.source
@@ -150,13 +152,14 @@ final class SearchOverlay: NSObject, NSTextFieldDelegate, NSWindowDelegate {
         let generation = searchGeneration
         let query = query
         let clips = library.clips
+        let index = library.exactSearchIndex
         let allowRelated = (UserDefaults.standard.object(forKey: SemanticClipSearch.setting) as? Bool ?? true)
             && SemanticClipSearch.isAvailable
             && query.split(whereSeparator: \.isWhitespace).count >= 3
         searchTask = Task.detached(priority: .userInitiated) { [weak self] in
-            try? await Task.sleep(for: .milliseconds(55))
+            if query.utf8.count < 3 { try? await Task.sleep(for: .milliseconds(55)) }
             guard !Task.isCancelled else { return }
-            let matches = ClipMomentSearch.find(query, clips: clips, documents: documents)
+            let matches = ClipMomentSearch.find(query, clips: clips, documents: documents, index: index)
             let needsRelated = allowRelated && matches.count < 5 && !documents.isEmpty
             guard !Task.isCancelled else { return }
             await MainActor.run { [weak self] in

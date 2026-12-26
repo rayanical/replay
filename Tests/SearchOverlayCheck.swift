@@ -37,6 +37,28 @@ import Foundation
         ])
         precondition(TranscriptSearch.hits(legacy, query: "launch").first?.seconds == 2)
 
+        let secondURL = directory.appendingPathComponent("second.m4a")
+        let firstClip = SavedClip(url: url, date: Date(), bytes: 0, duration: 0)
+        var secondClip = SavedClip(url: secondURL, date: Date(), bytes: 0, duration: 0)
+        secondClip.displayTitle = "Launch title"
+        let joined = TranscriptDocument(version: 1, engine: "test", created: Date(), segments: [
+            .init(source: "Mic", start: 1, end: 2, text: "the launch"),
+            .init(source: "Mic", start: 2, end: 3, text: "plan works")
+        ])
+        let unicodeURL = directory.appendingPathComponent("unicode.m4a")
+        let unicodeClip = SavedClip(url: unicodeURL, date: Date(), bytes: 0, duration: 0)
+        let unicode = TranscriptDocument(version: 1, engine: "test", created: Date(), segments: [
+            .init(source: "Mic", start: 1, end: 2, text: "Meet at the café")
+        ])
+        let docs = [url: document, secondURL: joined, unicodeURL: unicode]
+        let clips = [firstClip, secondClip, unicodeClip]
+        let index = docs.compactMapValues { TranscriptSearch.trigrams($0) }
+        for query in ["launch plan", "PÓSTPONE", "missing", "LAUNCH", "title", "cafe"] {
+            let expected = ClipMomentSearch.find(query, clips: clips, documents: docs)
+            let actual = ClipMomentSearch.find(query, clips: clips, documents: docs, index: index)
+            precondition(actual.map(\.id) == expected.map(\.id) && actual.map(\.match) == expected.map(\.match))
+        }
+
         let overlay = SearchOverlay.shared
         let shortcut = GlobalShortcut.search
         shortcut.setEnabled(false)
@@ -115,6 +137,17 @@ import Foundation
         waitUntil("finding the edited title") { overlay.resultsForTest.first?.source == "Clip title" }
         precondition(overlay.resultsForTest[0].clip.title == "Quarterly planning")
         panel.cancelOperation(nil)
+        try TranscriptFiles.write(joined, for: clip.url)
+        library.refresh()
+        waitUntil("indexing a replacement transcript") {
+            library.transcriptIndex[clip.url]?.segments.first?.text == "the launch"
+                && library.exactSearchIndex[clip.url] == TranscriptSearch.trigrams(joined)
+        }
+        try FileManager.default.removeItem(at: TranscriptFiles.url(for: clip.url))
+        library.refresh()
+        waitUntil("evicting a removed transcript") {
+            library.transcriptIndex[clip.url] == nil && library.exactSearchIndex[clip.url] == nil
+        }
         print("Editable display title persists independently of the filename and is searchable")
         print("Search shortcut opens a focused bar, expands downward, plays the selected timed match, and Escape dismisses it")
     }

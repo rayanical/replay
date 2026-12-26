@@ -78,18 +78,21 @@ final class LosslessBuffer {
     private func sealPending() throws {
         guard pendingFrames > 0 else { return }
         let start = totalFrames - Int64(pendingFrames)
-        let bytes: Data
-        switch mode {
-        case .pcm:
-            bytes = pending.withUnsafeBytes { Data(bytes: $0.baseAddress!, count: pendingFrames * 3 * MemoryLayout<Int16>.size) }
-        case .flac:
+        let pcmSize = pendingFrames * 3 * MemoryLayout<Int16>.size
+        var compressed: Data?
+        if mode == .flac {
             var output: UnsafeMutablePointer<UInt8>?
             var length = 0
             let result = pending.withUnsafeBufferPointer { TFFLACEncode($0.baseAddress, UInt32(pendingFrames), &output, &length) }
             guard result == 0, let output, length > 0 else { throw ReplayError.message("Could not compress audio history") }
-            bytes = Data(bytesNoCopy: output, count: length, deallocator: .custom { pointer, _ in TFFLACFree(pointer) })
+            compressed = Data(bytesNoCopy: output, count: length, deallocator: .custom { pointer, _ in TFFLACFree(pointer) })
         }
-        blocks.append(Block(start: start, frames: pendingFrames, mode: mode, bytes: bytes))
+        if let compressed, compressed.count < pcmSize {
+            blocks.append(Block(start: start, frames: pendingFrames, mode: .flac, bytes: compressed))
+        } else {
+            let pcm = pending.withUnsafeBytes { Data(bytes: $0.baseAddress!, count: pcmSize) }
+            blocks.append(Block(start: start, frames: pendingFrames, mode: .pcm, bytes: pcm))
+        }
         pendingFrames = 0
     }
 
