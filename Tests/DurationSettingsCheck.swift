@@ -1,7 +1,11 @@
 import Foundation
 @main struct DurationSettingsCheck {
  static func main() {
+    UserDefaults.standard.removeObject(forKey: "bufferMode")
     let model = ReplayModel.shared
+    precondition(model.bufferMode == .aac)
+    model.setBufferMode(.flac)
+    precondition(ReplayModel().bufferMode == .flac)
     for seconds in [30, 120, 300, 600] { model.quickSeconds = seconds; precondition(model.quickSeconds == seconds) }
     model.quickSeconds = 0; precondition(model.quickSeconds == 1)
     model.quickSeconds = 3601; precondition(model.quickSeconds == 3600)

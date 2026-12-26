@@ -2,8 +2,9 @@ import Foundation
 import FLACCore
 
 enum BufferMode: String, CaseIterable {
-    case flac, pcm, aac
-    var label: String { switch self { case .flac: return "FLAC — balanced"; case .pcm: return "PCM — lowest CPU"; case .aac: return "AAC — lowest memory" } }
+    case aac, flac, pcm
+    static let defaultMode: BufferMode = .aac
+    var label: String { switch self { case .flac: return "FLAC — lossless"; case .pcm: return "PCM — lowest CPU"; case .aac: return "AAC — default" } }
 }
 
 /// Writer-confined epochs preserve history across mode changes. Snapshots only

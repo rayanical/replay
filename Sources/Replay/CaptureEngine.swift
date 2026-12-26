@@ -71,7 +71,7 @@ final class CaptureEngine {
     private var alignedMicScratch = [Float](repeating: 0, count: 8192)
     private var outputRate: Double = 0
 
-    init(minutes: Int, mode: BufferMode = .flac, failed: @escaping (String) -> Void) throws { self.minutes = minutes; self.initialMode = mode; self.failed = failed }
+    init(minutes: Int, mode: BufferMode = .defaultMode, failed: @escaping (String) -> Void) throws { self.minutes = minutes; self.initialMode = mode; self.failed = failed }
 
     func start(resuming: ResumeState? = nil, cancelled: () -> Bool = { false }) throws {
         store = resuming?.store

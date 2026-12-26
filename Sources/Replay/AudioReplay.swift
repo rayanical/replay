@@ -172,9 +172,16 @@ struct ReplayMenu: View {
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if let screenStatus = model.screenStatus, screenStatus != "Screen replay on" { Text(screenStatus).font(.caption).foregroundStyle(.secondary) }
-            HStack { Text("Buffer mode"); Spacer(); Picker("Buffer mode", selection: Binding(get: { model.bufferMode }, set: { model.setBufferMode($0) })) { ForEach(BufferMode.allCases, id: \.self) { Text($0.label).tag($0) } }.labelsHidden().disabled(model.isChangingMode || model.isStarting) }
-            Text(storageEstimate + " Saved audio uses AAC in every mode (about 1.4 MB/min).")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            DisclosureGroup("Advanced") {
+                VStack(alignment: .leading, spacing: 6) {
+                    Picker("Audio buffer", selection: Binding(get: { model.bufferMode }, set: { model.setBufferMode($0) })) {
+                        ForEach(BufferMode.allCases, id: \.self) { Text($0.label).tag($0) }
+                    }
+                    .disabled(model.isChangingMode || model.isStarting)
+                    Text(storageEstimate + " Saved audio uses AAC in every mode (about 1.4 MB/min).")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }.padding(.top, 6)
+            }
             if model.previousSeconds > 0 {
                 Text("Previous history uses additional storage until saved or discarded.").font(.caption).foregroundStyle(.secondary)
             }

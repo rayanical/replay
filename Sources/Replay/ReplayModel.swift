@@ -44,7 +44,7 @@ final class ReplayModel: ObservableObject {
         }
     }
     @Published private(set) var isChangingMode = false
-    @Published private(set) var bufferMode: BufferMode = BufferMode(rawValue: UserDefaults.standard.string(forKey: "bufferMode") ?? "") ?? .flac
+    @Published private(set) var bufferMode: BufferMode = BufferMode(rawValue: UserDefaults.standard.string(forKey: "bufferMode") ?? "") ?? .defaultMode
     @Published var availableSeconds = 0
     @Published var hasFrozenHistory = false
     @Published var isFreezing = false
