@@ -7,6 +7,7 @@ import AVFoundation
         let store = try HybridBuffer(mode: mode, minutes: 2)
         for _ in 0..<45 { try samples.withUnsafeBufferPointer { p in try store.append(systemLeft:p.baseAddress!,systemRight:p.baseAddress!,microphone:p.baseAddress!,count:p.count) } }
         let snap = try store.snapshot(seconds: 30)
+        precondition(snap.end == store.exportableEnd)
         precondition(snap.validFrames == 30 * 48_000, "\(mode) failed to retain 30 seconds")
         let path = FileManager.default.temporaryDirectory.appendingPathComponent("timefold-quick-\(UUID()).m4a")
         defer { try? FileManager.default.removeItem(at:path) }

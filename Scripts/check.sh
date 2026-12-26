@@ -6,6 +6,8 @@ bin_dir="$(mktemp -d "${TMPDIR:-/tmp}/timefold-check.XXXXXXXX")"
 trap 'rm -rf "$bin_dir"' EXIT
 export TIMEFOLD_TEST_SCREEN_DIRECTORY="$bin_dir/screen-history"
 swift build --disable-sandbox -c release
+swiftc Sources/Replay/ReplayTimeline.swift Tests/TimelineCheck.swift -o "$bin_dir/timeline"
+"$bin_dir/timeline"
 build_dir="$(swift build --disable-sandbox -c release --show-bin-path)"
 flac_dir="$build_dir/FLACCore.build"
 rg -v "/(AudioReplay|FLACCore|RealtimeCore|SemanticCore)\.build/" "$build_dir/AudioReplay.product/Objects.LinkFileList" > "$bin_dir/asr-objects"
@@ -41,6 +43,7 @@ for check in DurationSettingsCheck PlaybackSeekCheck ScreenSaveIntegrationCheck 
         -I "$build_dir/SemanticCore.build" Sources/Replay/*.swift "Tests/$check.swift" "$bin_dir/semantic.o" "$bin_dir/realtime.o" "${flac_objects[@]}" \
         -Xlinker -filelist -Xlinker "$bin_dir/asr-objects" -lc++ -o "$bin_dir/$check"
     "$bin_dir/$check"
+    if [[ "$check" == ScreenSaveIntegrationCheck ]]; then "$bin_dir/$check" --reconnect; fi
 done
 swiftc -O Sources/Replay/AudioRing.swift Tests/AudioRingCheck.swift -o "$bin_dir/ring"
 "$bin_dir/ring"

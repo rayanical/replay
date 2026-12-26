@@ -33,7 +33,7 @@ final class LosslessBuffer {
         pending = Array(repeating: 0, count: 240_000 * 3)
     }
 
-    private var oldestRetainedFrame: Int64 {
+    var oldestRetainedFrame: Int64 {
         let firstStored = blocks.first?.start ?? (totalFrames - Int64(pendingFrames))
         return max(firstStored, max(0, totalFrames - retainedFrames))
     }

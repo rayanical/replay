@@ -19,6 +19,12 @@ import AVFoundation
         for _ in 0..<20 { second.injectTest(system: samples, microphone: samples) }
         precondition(second.hasFreshAudio)
         precondition(failure == nil, failure ?? "Recovery failed")
+        let historyReady = DispatchSemaphore(value: 0)
+        second.readHistory { history in
+            precondition(history.gaps.count == 1 && abs(history.gaps[0].upperBound - 4) < 0.001)
+            historyReady.signal()
+        }
+        precondition(historyReady.wait(timeout: .now() + 2) == .success)
         let snapshot = try second.snapshotTest()
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("timefold-resume-\(UUID()).m4a")
         defer { try? FileManager.default.removeItem(at: url) }

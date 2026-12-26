@@ -13,20 +13,22 @@ import Darwin
   setenv("TIMEFOLD_TEST_CLIPS_DIRECTORY", dir.path, 1)
   let base = CMClockGetTime(CMClockGetHostTimeClock()).seconds
   let nanos = UInt64((base * 1_000_000_000).rounded())
-  let audio = try CaptureEngine(minutes: 1, mode: .pcm) { message in fputs("Audio test error: \(message)\n", stderr) }
+  let long = CommandLine.arguments.contains("--reconnect")
+  let audio = try CaptureEngine(minutes: long ? 15 : 1, mode: .pcm) { message in fputs("Audio test error: \(message)\n", stderr) }
   try audio.configureTest(outputRate: 48000, micRate: 48000, systemStartNanos: nanos, micStartNanos: nanos)
   defer { audio.stopTest() }
   let data = (0..<4800).map { Float(sin(2 * Double.pi * 440 * Double($0) / 48000) * 0.2) }
   let silence = Array(repeating: Float.zero, count: data.count)
-  for i in 0..<30 {
-   var mic = i < 18 ? silence : data
-   if i == 17 { mic.replaceSubrange(2400..<4800, with: data[2400..<4800]) }
+  for i in 0..<(long ? 1210 : 30) {
+   var mic = i < (long ? 794 : 18) ? silence : data
+   if i == (long ? 793 : 17) { mic.replaceSubrange(2400..<4800, with: data[2400..<4800]) }
    audio.injectTest(system: data, microphone: mic)
   }
   let screen = try ScreenReplay(minutes: 1) { message in fputs("Screen test error: \(message)\n", stderr) }
   screen.configureTest(width: 320, height: 180); defer { screen.stopAndWait() }
-  // Screen history starts 400 ms after the requested audio clip.
-  for i in 21..<45 {
+  // The long fixture simulates a static display reconnecting at audio second 78.
+  let frames = long ? [79 * 15, 80 * 15, 121 * 15] : Array(21..<45)
+  for i in frames {
    var pixel: CVPixelBuffer?; guard CVPixelBufferCreate(kCFAllocatorDefault, 320, 180, kCVPixelFormatType_32BGRA, [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &pixel) == kCVReturnSuccess, let pixel else { fatalError("pixel buffer") }
    CVPixelBufferLockBaseAddress(pixel, []); memset(CVPixelBufferGetBaseAddress(pixel), i < 22 ? 20 : 230, CVPixelBufferGetDataSize(pixel)); CVPixelBufferUnlockBaseAddress(pixel, [])
    var desc: CMVideoFormatDescription?; CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: pixel, formatDescriptionOut: &desc)
@@ -35,12 +37,25 @@ import Darwin
    screen.feedTest(sample!); try await Task.sleep(nanoseconds: 60_000_000)
   }
   let model = ReplayModel.shared; model.automaticallyTranscribe = false; model.configureScreenSaveTest(capture: audio, screen: screen)
-  model.save(seconds: 2)
+  model.quickSeconds = long ? 120 : 2
+  for _ in 0..<100 where model.timeline == nil { try await Task.sleep(for: .milliseconds(10)) }
+  if long {
+   precondition(model.timeline?.summary == "2 min audio · final 42 sec on screen", model.timeline?.summary ?? "missing preview")
+   model.quickSeconds = 30
+   precondition(model.timeline?.summary == "30 sec audio + screen")
+   model.quickSeconds = 120
+   model.remainingSpace = { _ in 0 }
+   model.save(seconds: 120)
+   precondition(!model.isSaving && model.lastSaved == nil && model.saveFailed && model.quickSeconds == 120)
+   model.remainingSpace = { _ in nil }
+  }
+  model.save(seconds: model.quickSeconds)
+  model.save(seconds: 1)
   let deadline=Date().addingTimeInterval(30)
   while Date() < deadline {
    if let saved=model.lastSaved, !model.isSaving, !ClipLibrary.shared.screenExports.contains(saved), FileManager.default.fileExists(atPath:saved.appendingPathExtension("mov").path) {
     let asset=AVURLAsset(url:saved.appendingPathExtension("mov")); let duration=try await asset.load(.duration).seconds
-    guard try await asset.loadTracks(withMediaType:.video).count == 1, try await asset.loadTracks(withMediaType:.audio).count == 1, abs(duration - 1.6) < 0.05 else { fatalError("Screen save did not trim to the shared media range") }
+    guard try await asset.loadTracks(withMediaType:.video).count == 1, try await asset.loadTracks(withMediaType:.audio).count == 1, abs(duration - (long ? 42 : 1.6)) < 0.05 else { fatalError("Screen save did not trim to the shared media range") }
     let audioFile = try AVAudioFile(forReading: saved.appendingPathExtension("mov"), commonFormat: .pcmFormatFloat32, interleaved: false)
     guard audioFile.processingFormat.channelCount == 3,
           let pcm = AVAudioPCMBuffer(pcmFormat: audioFile.processingFormat, frameCapacity: 48_000) else {
@@ -51,6 +66,21 @@ import Darwin
           let sample = (0..<Int(pcm.frameLength)).first(where: { abs(mic[$0]) > 0.1 }),
           abs(Double(sample) / 48_000 - 0.35) < 0.02 else {
      fatalError("Screen clip moved the audible marker")
+    }
+    if long {
+     let original = try AVAudioFile(forReading: saved)
+     let outputs = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
+     guard original.length == 120 * 48000, outputs.filter({ $0.pathExtension == "m4a" }).count == 1,
+           let timing = CaptionFiles.readTiming(for: saved), abs(timing.audioOffset - 78) < 0.001,
+           model.latestSummary == "2 min audio · final 42 sec on screen", model.isRunning else {
+      fatalError("Saved media differs from the reconnect preview")
+     }
+     for _ in 0..<100 where ClipLibrary.shared.clips.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+     precondition(ClipLibrary.shared.clips.contains { $0.url == saved }, "Latest clip and library must use the same URL")
+     let frame = try await AVAssetImageGenerator(asset: asset).image(at: CMTime(seconds: 2, preferredTimescale: 600))
+     precondition(frame.image.width == 320)
+     print("Reconnect: 120 s audio, \(duration) s video at \(timing.audioOffset) s, one save, low space handled")
+     return
     }
     let info=try saved.resourceValues(forKeys:[.fileSizeKey,.contentModificationDateKey])
     let clip=SavedClip(url:saved,date:info.contentModificationDate ?? .distantPast,bytes:Int64(info.fileSize ?? 0),duration:duration)
@@ -65,6 +95,7 @@ import Darwin
     ClipLibrary.shared.rename(clip,to:"Renamed synthetic clip")
     let renamed=dir.appendingPathComponent("Renamed synthetic clip.m4a")
     guard FileManager.default.fileExists(atPath:renamed.path), FileManager.default.fileExists(atPath:renamed.appendingPathExtension("mov").path), TranscriptFiles.read(renamed) != nil, CaptionFiles.readTiming(for:renamed) != nil, FileManager.default.fileExists(atPath:CaptionFiles.subtitleURL(for:renamed).path), !FileManager.default.fileExists(atPath:saved.path) else { fatalError("Rename did not keep audio, video and transcript together") }
+    precondition(model.lastSaved == renamed)
     guard ClipTitles.read(for: renamed) == "Synthetic sync marker", ClipTitles.read(for: saved) == nil else {
      fatalError("Rename did not keep the title with the clip")
     }
@@ -75,7 +106,7 @@ import Darwin
     model.save(seconds: 1)
     let retryDeadline = Date().addingTimeInterval(10)
     while Date() < retryDeadline {
-     if let fallback = model.lastSaved, fallback != saved, !model.isSaving,
+     if let fallback = model.lastSaved, fallback != renamed, !model.isSaving,
         !ClipLibrary.shared.screenExports.contains(fallback) {
       let recovered = try AVAudioFile(forReading: fallback)
       guard model.isRunning, model.error == nil, model.saveNotice?.contains("Audio saved, but screen replay failed") == true,

@@ -141,13 +141,10 @@ final class SegmentStore {
     /// End position of fully encoded audio, excluding the encoder's priming frames.
     var encodedEndFrame: Int64 { max(0, nextSequence * framesPerPacket - Int64(encoder.primeInfo.leadingFrames)) }
 
-    /// Available valid encoded audio, rounded down to whole seconds.
-    var availableSeconds: Int {
-        let prime = Int64(encoder.primeInfo.leadingFrames)
-        let end = nextSequence * framesPerPacket - prime
-        let earliest = firstSequence == 0 ? 0 : max(0, (firstSequence + prerollPackets) * framesPerPacket - prime)
-        return max(0, Int(Double(max(0, end - earliest)) / pcmFormat.sampleRate))
+    var exportableStart: Int64 {
+        firstSequence == 0 ? 0 : max(0, (firstSequence + prerollPackets) * framesPerPacket - Int64(encoder.primeInfo.leadingFrames))
     }
+    var availableSeconds: Int { Int(Double(max(0, encodedEndFrame - exportableStart)) / pcmFormat.sampleRate) }
 
     /// Takes a bounded snapshot without touching the encoder or stopping capture.
     func snapshot(minutes: Int) throws -> Snapshot {
@@ -171,7 +168,7 @@ final class SegmentStore {
         let encoderPrime = Int64(encoder.primeInfo.leadingFrames)
         guard end <= encodedEndFrame else { throw ReplayError.message("AAC encoder did not finish the clip (requested \(end), encoded \(encodedEndFrame))") }
         // Two preceding packets let the decoder warm up when clipping the middle of a stream.
-        let earliest = firstSequence == 0 ? 0 : max(0, (firstSequence + prerollPackets) * framesPerPacket - encoderPrime)
+        let earliest = exportableStart
         let requested = Int64(pcmFormat.sampleRate * Double(seconds))
         let start = max(earliest, end - requested)
         guard end > start else { throw ReplayError.message("No audio has been buffered yet") }

@@ -13,9 +13,9 @@ final class ScreenReplay: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
         fileprivate let segments: [Segment]
         let audioStart: Double
         let audioEnd: Double
+        var intervals: [Range<Double>] { segments.map { $0.start..<$0.end } }
         var captionOffset: Double { max(audioStart, segments.first?.start ?? audioEnd) - audioStart }
         var captionDuration: Double { max(0, min(audioEnd, segments.last?.end ?? audioStart) - max(audioStart, segments.first?.start ?? audioEnd)) }
-        var isShorterThanAudio: Bool { (segments.first?.start ?? audioEnd) > audioStart + 0.5 || (segments.last?.end ?? audioStart) < audioEnd - 0.5 }
     }
     private struct Writer {
         let writer: AVAssetWriter
@@ -201,6 +201,19 @@ final class ScreenReplay: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
         onError(error)
         if let oldStream { Task { try? await oldStream.stopCapture() } }
     }
+    func readCoverage(_ completion: @escaping ([Range<Double>]) -> Void) {
+        queue.async {
+            self.afterFinishes {
+                var intervals = self.segments.map { $0.start..<$0.end }
+                if let active = self.writer, active.writer.status == .writing {
+                    // Rotation extends static displays through the current host time.
+                    intervals.append(active.start..<max(active.lastTime + 1.0 / 15, Self.hostTime()))
+                }
+                completion(intervals)
+            }
+        }
+    }
+
     /// Freeze completed segments using hard links so normal retention can continue.
     func snapshot(audioEnd: Double, duration: Double, completion: @escaping (Result<Snapshot, Error>) -> Void) {
         queue.async {

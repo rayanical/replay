@@ -61,8 +61,6 @@ final class ReplayModel: ObservableObject {
     }
     @Published private var previous: History?
     private var frozenScreen: ScreenReplay?
-    @Published private var lastGap: Date?
-    private var frozenAt: Date?
     var previousSeconds: Int { previous?.seconds ?? 0 }
     @Published private(set) var permissionNeeded = false
     @Published private(set) var saveProgress = 0.0
@@ -74,11 +72,51 @@ final class ReplayModel: ObservableObject {
     private var sleeping = false
     var canSave: Bool { (isRunning || hasFrozenHistory) && !isSaving && !isFreezing && availableSeconds > 0 }
     var selectedDuration: Int { min(quickSeconds, minutes * 60, availableSeconds) }
-    var gapInSelection: Bool { includesGap(lastGap, seconds: selectedDuration) }
-    private func includesGap(_ date: Date?, seconds: Int) -> Bool {
-        guard let date else { return false }
-        return (frozenAt ?? Date()).timeIntervalSince(date) < Double(seconds)
+    @Published private var history: CaptureEngine.History?
+    @Published private var coverage: [Range<Double>]?
+    @Published private(set) var latestSummary = ""
+    @Published private(set) var saveFailed = false
+    private var saveDuration = 0.0
+    var remainingSpace: (URL) -> Int64? = {
+        try? $0.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage
     }
+
+    var timeline: ReplayTimeline? {
+        guard let history, availableSeconds > 0 else { return nil }
+        return ReplayTimeline(session: history.session, end: history.end,
+                              available: history.available, requested: min(quickSeconds, minutes * 60),
+                              paused: hasFrozenHistory, gaps: history.gaps, video: coverage)
+    }
+    var gapInSelection: Bool { timeline?.gaps.isEmpty == false }
+    private var selectedScreen: ScreenReplay? { hasFrozenHistory ? frozenScreen : (screenIsRecording ? screenReplay : nil) }
+
+    func refreshTimeline() {
+        guard let engine = capture else { return }
+        let screen = selectedScreen
+        let token = generation
+        engine.readHistory { [weak self] audio in
+            let publish: ([Range<Double>]) -> Void = { intervals in
+                DispatchQueue.main.async {
+                    guard let self, self.generation == token, self.capture === engine,
+                          self.selectedScreen === screen else { return }
+                    self.history = audio
+                    self.coverage = intervals
+                }
+            }
+            if let screen { screen.readCoverage(publish) } else { publish([]) }
+        }
+    }
+
+    func openLatest() {
+        guard let url = lastSaved else { return }
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            lastSaved = nil
+            showNotice("The latest clip was moved or deleted.")
+            return
+        }
+        ClipLibrary.shared.open(selecting: url)
+    }
+
     @Published var compatibilityTiming = false
     @Published private(set) var status: CaptureStatus = .paused
     @Published var error: String?
@@ -180,7 +218,7 @@ final class ReplayModel: ObservableObject {
                         try? "no capture: \(self.status.rawValue): \(self.error ?? "none")".write(to: url.appendingPathExtension("status"), atomically: true, encoding: .utf8)
                         return
                     }
-                    let recovered = self.lastGap != nil
+                    let recovered = self.history?.gaps.isEmpty == false
                     let synchronized = current.usesSynchronizedInput
                     current.saveLast(minutes: 1, to: url) { result in
                         let status: String
@@ -225,7 +263,6 @@ final class ReplayModel: ObservableObject {
         let token = generation
         watchdog?.invalidate(); watchdog = nil
         isRunning = false; isFreezing = true; status = .pausing
-        frozenAt = Date()
         if screenState == .recording {
             frozenScreen = screenReplay
             screenReplay = nil
@@ -239,6 +276,7 @@ final class ReplayModel: ObservableObject {
                 self.isFreezing = false
                 self.availableSeconds = engine.hasFreshAudio ? engine.availableSeconds : max(self.availableSeconds, engine.availableSeconds)
                 self.hasFrozenHistory = self.availableSeconds > 0
+                self.refreshTimeline()
                 self.status = .paused
                 self.recoveryAttempts = 0
                 if !self.hasFrozenHistory { self.discardFrozen() }
@@ -270,7 +308,7 @@ final class ReplayModel: ObservableObject {
         }
         previous = History(engine: engine, screen: frozenScreen, seconds: availableSeconds)
         capture = nil; frozenScreen = nil; hasFrozenHistory = false
-        availableSeconds = 0; lastGap = nil; frozenAt = nil
+        availableSeconds = 0; history = nil
         return true
     }
 
@@ -340,7 +378,6 @@ final class ReplayModel: ObservableObject {
                     guard self.generation == token, self.isStarting, !engine.hasFailure else { return false }
                     engine.setRetention(minutes: self.minutes)
                     self.capture = engine
-                    if previous == nil { self.frozenAt = nil; self.lastGap = nil }
                     self.compatibilityTiming = !engine.usesSynchronizedInput
                     self.isStarting = false; self.isRunning = true; self.isFreezing = false; self.hasFrozenHistory = false
                     if self.sleeping {
@@ -353,23 +390,18 @@ final class ReplayModel: ObservableObject {
                     self.status = previous == nil ? .waiting : .reconnecting
                     UserDefaults.standard.set(true, forKey: "startedBefore")
                     let startedAt = Date()
-                    var showedGap = self.gapInSelection
+                    self.history = nil
                     self.watchdog = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] timer in
                         guard let self, self.generation == token, let capture = self.capture else { timer.invalidate(); return }
                         if capture.healthIssue() != nil { self.freezeAfterFailure(); return }
                         self.checkScreenReplay()
                         guard capture.hasFreshAudio else { return }
                         if self.status != .recording {
-                            if self.frozenAt != nil { self.lastGap = Date(); self.frozenAt = nil }
                             self.status = .recording
                         }
                         if self.availableSeconds != capture.availableSeconds { self.availableSeconds = capture.availableSeconds }
                         if Date().timeIntervalSince(startedAt) > 30 { self.recoveryAttempts = 0 }
-                        if showedGap != self.gapInSelection {
-                            showedGap = self.gapInSelection
-                            self.objectWillChange.send()
-                        }
-                        if let gap = self.lastGap, Date().timeIntervalSince(gap) > Double(self.minutes * 60) { self.lastGap = nil }
+                        self.refreshTimeline()
                     }
                     return true
                 }
@@ -424,7 +456,6 @@ final class ReplayModel: ObservableObject {
         watchdog?.invalidate(); watchdog = nil
         isRunning = false; isFreezing = true
         status = .reconnecting
-        if frozenAt == nil { frozenAt = Date() }
         controlQueue.async { [weak self] in
             _ = engine.stop(preserveBuffer: true)
             DispatchQueue.main.async {
@@ -432,6 +463,7 @@ final class ReplayModel: ObservableObject {
                 self.isFreezing = false
                 self.availableSeconds = max(self.availableSeconds, engine.availableSeconds)
                 self.hasFrozenHistory = self.availableSeconds > 0
+                self.refreshTimeline()
                 if self.sleeping || self.resumeAfterSleep {
                     self.status = .paused
                     self.resumeIfAwake()
@@ -458,7 +490,7 @@ final class ReplayModel: ObservableObject {
         startCancellation = nil
         watchdog?.invalidate(); watchdog = nil
         let oldCapture = capture; capture = nil
-        isRunning = false; isStarting = false; isFreezing = false; hasFrozenHistory = false; availableSeconds = 0; lastGap = nil; frozenAt = nil; compatibilityTiming = false; recoveryAttempts = 0; status = .paused
+        isRunning = false; isStarting = false; isFreezing = false; hasFrozenHistory = false; availableSeconds = 0; history = nil; compatibilityTiming = false; recoveryAttempts = 0; status = .paused
         if let oldCapture {
             controlQueue.async { [weak self] in
                 let cleanupError = oldCapture.stop()
@@ -483,6 +515,7 @@ final class ReplayModel: ObservableObject {
         screenRetryDelay = 2
         let previous = screenReplay
         screenReplay = nil
+        coverage = []
         previous?.stop()
     }
 
@@ -518,11 +551,13 @@ final class ReplayModel: ObservableObject {
                         self.screenCaptureFailed(error)
                     }
                 }
+                self.coverage = nil
                 self.screenReplay = next
                 try await self.beginScreenStream(next)
                 guard self.screenGeneration == token else { next.stop(); return }
                 self.screenStartTime = ProcessInfo.processInfo.systemUptime
                 self.screenState = .recording
+                self.refreshTimeline()
             } catch {
                 guard self.screenGeneration == token else { return }
                 self.screenCaptureFailed(error)
@@ -539,6 +574,7 @@ final class ReplayModel: ObservableObject {
         screenGeneration &+= 1
         let previous = screenReplay
         screenReplay = nil
+        coverage = []
         previous?.stop()
         let now = ProcessInfo.processInfo.systemUptime
         if screenState == .recording && now - screenStartTime > 30 { screenRetryDelay = 2 }
@@ -579,7 +615,7 @@ final class ReplayModel: ObservableObject {
             showNotice(isRunning ? "Waiting for audio…" : "Start recording to save audio.")
             return
         }
-        let screen = hasFrozenHistory ? frozenScreen : (screenIsRecording ? screenReplay : nil)
+        let screen = selectedScreen
         export(capture, screen: screen, seconds: min(max(1, seconds), minutes * 60), archived: false)
     }
 
@@ -600,9 +636,21 @@ final class ReplayModel: ObservableObject {
         }
     }
 
+    private func saveFailure(_ message: String) {
+        saveFailed = true
+        showNotice(message + (isRunning ? " New recordings replace older history." : ""))
+    }
+
     private func export(_ engine: CaptureEngine, screen: ScreenReplay?, seconds: Int, archived: Bool) {
+        saveFailed = false
         do { try FileManager.default.createDirectory(at: clipsDirectory, withIntermediateDirectories: true) }
-        catch { showNotice("Could not save audio. " + error.localizedDescription); return }
+        catch { saveFailure("Could not save audio. " + error.localizedDescription); return }
+        let duration = Int64(min(seconds, engine.availableSeconds))
+        // AAC at 192 kbps plus container overhead. Check video separately so audio can survive.
+        if let free = remainingSpace(clipsDirectory), free < duration * 25_000 + 65_536 {
+            saveFailure("Not enough disk space for audio.")
+            return
+        }
         let formatter = DateFormatter(); formatter.dateFormat = "yyyy-MM-dd_HH-mm-ss"
         let output = clipsDirectory.appendingPathComponent("Timefold \(formatter.string(from: Date()))-\(UUID().uuidString.prefix(6)).m4a")
         currentSave = output
@@ -616,7 +664,8 @@ final class ReplayModel: ObservableObject {
                 guard let self, self.currentSave == output else { return }
                 self.saveProgress = fraction
             }
-        }, snapshotReady: { host, duration in
+        }, snapshotReady: { [weak self] host, duration in
+            DispatchQueue.main.async { self?.saveDuration = duration }
             guard let screen, let host else { return }
             videoGroup.enter()
             screen.snapshot(audioEnd: Double(host) / 1_000_000_000, duration: duration) { result in
@@ -628,6 +677,7 @@ final class ReplayModel: ObservableObject {
                 guard let self else { return }
                 if case .success = result {
                     self.lastSaved = output
+                    self.latestSummary = timeLabel(Int(self.saveDuration)) + " audio only"
                     ClipLibrary.shared.refresh()
                     if self.automaticallyTranscribe { ClipLibrary.shared.enqueueAutomaticTranscription(output) }
                     if screen != nil { self.saveProgress = 1 }
@@ -643,26 +693,34 @@ final class ReplayModel: ObservableObject {
                     }
                     if case .failure(let error) = result {
                         if case .success(let snapshot) = snapshotBox.get() { try? FileManager.default.removeItem(at: snapshot.directory) }
-                        self.showNotice("Could not save audio. " + error.localizedDescription)
+                        self.saveFailure("Could not save audio. " + error.localizedDescription)
                         return
                     }
-                    var message = "Audio saved"
+                    var message = "Saved " + self.latestSummary
                     if let snapshotResult = snapshotBox.get() {
                         do {
                             let snapshot = try snapshotResult.get()
+                            if let free = self.remainingSpace(self.clipsDirectory),
+                               free < Int64(snapshot.captionDuration * Double(ScreenReplay.bitRate / 8 + 25_000)) {
+                                try? FileManager.default.removeItem(at: snapshot.directory)
+                                throw ReplayError.message("Not enough disk space for video.")
+                            }
                             try await ScreenReplay.export(snapshot, audio: output, destination: output.appendingPathExtension("mov"))
-                            message = snapshot.isShorterThanAudio ? "Audio saved with a shorter screen clip" : "Audio and screen saved"
+                            let saved = ReplayTimeline(session: engine.sessionID, end: snapshot.audioEnd, available: self.saveDuration,
+                                                       requested: seconds, paused: archived || self.hasFrozenHistory, gaps: [], video: snapshot.intervals)
+                            self.latestSummary = saved.summary
+                            message = "Saved " + saved.summary
                             do {
                                 try CaptionFiles.writeTiming(ScreenCaptionTiming(version: 1, audioOffset: snapshot.captionOffset, duration: snapshot.captionDuration), for: output)
                                 try CaptionFiles.synchronize(for: output)
                             } catch { message = "Clip saved. Captions unavailable." }
                             ClipLibrary.shared.refresh()
                         } catch {
-                            self.showNotice("Audio saved, but screen replay failed. " + error.localizedDescription)
+                            self.saveFailure("Audio saved, but screen replay failed. " + error.localizedDescription)
                             return
                         }
                     } else if expectedScreen {
-                        self.showNotice("Audio saved. Screen history was unavailable.")
+                        self.saveFailure("Audio saved. Screen history was unavailable.")
                         return
                     }
                     if archived, self.previous?.engine === engine { self.discardPrevious() }
@@ -677,7 +735,7 @@ final class ReplayModel: ObservableObject {
     }
 
     #if TIMEFOLD_TESTING
-    func configureScreenSaveTest(capture: CaptureEngine, screen: ScreenReplay?) { self.capture = capture; self.screenReplay = screen; self.screenState = screen == nil ? .off : .recording; self.isRunning = true; self.availableSeconds = capture.availableSeconds }
+    func configureScreenSaveTest(capture: CaptureEngine, screen: ScreenReplay?) { self.capture = capture; self.screenReplay = screen; self.screenState = screen == nil ? .off : .recording; self.isRunning = true; self.availableSeconds = capture.availableSeconds; refreshTimeline() }
     func archiveHistoryTest() -> Bool { archiveHistory() }
     func failScreenReplayTest(_ error: Error) { screenCaptureFailed(error) }
     #endif

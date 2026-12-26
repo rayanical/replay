@@ -33,20 +33,24 @@ final class HybridBuffer {
         case .pcm: return .lossless(LosslessBuffer(mode: .pcm, minutes: minutes))
         }
     }
-    var availableSeconds: Int {
-        let end: Int64
+    private(set) var interruptions: [Range<Int64>] = []
+    var exportableEnd: Int64 {
+        switch active {
+        case .aac(let store): return activeStart + store.encodedEndFrame
+        case .lossless(let store): return activeStart + store.totalFrames
+        }
+    }
+    var availableFrames: Int64 {
         let earliestActive: Int64
         switch active {
-        case .aac(let store):
-            end = activeStart + store.encodedEndFrame
-            earliestActive = max(activeStart, end - Int64(store.availableSeconds) * 48_000)
-        case .lossless(let store):
-            end = activeStart + store.totalFrames
-            earliestActive = max(activeStart, end - Int64(store.availableSeconds) * 48_000)
+        case .aac(let store): earliestActive = activeStart + store.exportableStart
+        case .lossless(let store): earliestActive = activeStart + store.oldestRetainedFrame
         }
-        let earliest = max(0, max(end - Int64(retention) * 60 * 48_000, sealed.first?.start ?? earliestActive))
-        return Int(max(0, end - earliest) / 48_000)
+        let end = exportableEnd
+        let earliest = max(end - Int64(retention) * 60 * 48_000, sealed.first?.start ?? earliestActive)
+        return max(0, end - earliest)
     }
+    var availableSeconds: Int { Int(availableFrames / 48_000) }
     func setRetention(minutes: Int) throws {
         retention = max(1, min(60, minutes))
         switch active { case .aac(let s): try s.setRetention(minutes: retention); case .lossless(let s): s.setRetention(minutes: retention) }
@@ -77,10 +81,12 @@ final class HybridBuffer {
     }
     func appendSilence(frames: Int) throws {
         switch active { case .aac(let s): try s.appendSilence(frames: frames); case .lossless(let s): try s.appendSilence(frames: frames) }
+        if frames > 0 { interruptions.append(totalFrames..<(totalFrames + Int64(frames))) }
         totalFrames += Int64(frames); evict()
     }
     private func evict() {
         let oldest = max(0, totalFrames - Int64(retention) * 60 * 48_000)
+        while let first = interruptions.first, first.upperBound <= oldest { interruptions.removeFirst() }
         while let first = sealed.first, first.end <= oldest { sealed.removeFirst() }
         // Release expired data inside a partially retained epoch, too. Trimming
         // at five-second intervals avoids copying AAC packet indexes every drain.

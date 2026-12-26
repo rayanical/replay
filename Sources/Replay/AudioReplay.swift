@@ -29,11 +29,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) { ReplayModel.shared.shutdown() }
 }
 
-private func timeLabel(_ seconds: Int) -> String {
-    if seconds < 60 { return "\(seconds) sec" }
-    if seconds % 60 == 0 { return "\(seconds / 60) min" }
-    return "\(seconds / 60)m \(seconds % 60)s"
-}
 
 struct ReplayMenu: View {
     @ObservedObject var model: ReplayModel
@@ -68,13 +63,46 @@ struct ReplayMenu: View {
                     }
                 }
                 Spacer()
-                if !showSettings { Button { showSettings = true } label: { Image(systemName: "gearshape") }.buttonStyle(.plain).help("Settings") }
+                if !showSettings {
+                    Button { model.toggle() } label: { Label(model.isStarting || model.permissionNeeded ? "Cancel" : model.isRunning ? "Pause" : model.error != nil ? "Retry" : model.hasFrozenHistory ? "Resume" : "Start", systemImage: model.isRunning ? "pause.fill" : "play.fill") }.buttonStyle(.plain).disabled(model.isFreezing)
+                    Button { showSettings = true } label: { Image(systemName: "gearshape") }.buttonStyle(.plain).help("Settings")
+                }
             }.padding(.bottom, 18)
             if showSettings { ScrollView { settings }.frame(height: 460) } else { dashboard }
         }.padding(20).frame(width: 340)
     }
     private var dashboard: some View {
         VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 9) {
+                HStack {
+                    Text("Last " + timeLabel(model.selectedDuration > 0 ? model.selectedDuration : selectedSeconds)).fontWeight(.semibold)
+                    Spacer()
+                    Text(timeLabel(model.availableSeconds) + " available").foregroundStyle(.secondary)
+                }
+                track("Audio", color: .blue, ranges: model.timeline.map { [$0.audio] } ?? [])
+                track("Screen", color: .green, ranges: model.timeline?.video ?? [])
+                Text(coverageLabel).font(.callout).lineLimit(1).minimumScaleFactor(0.8)
+            }
+            HStack(spacing: 7) {
+                ForEach([30, 120, 300], id: \.self) { seconds in
+                    Button(timeLabel(seconds)) { model.quickSeconds = seconds }
+                        .buttonStyle(DurationButtonStyle(selected: selectedSeconds == seconds))
+                        .disabled(seconds > model.minutes * 60)
+                }
+                Menu { ForEach(1...model.minutes, id: \.self) { minute in Button(timeLabel(minute * 60)) { model.quickSeconds = minute * 60 } } } label: { Image(systemName: "ellipsis").frame(width: 22) }.menuStyle(.borderlessButton).fixedSize().help("More durations")
+            }
+            Button { model.save(seconds: selectedSeconds) } label: {
+                HStack { Spacer(); if model.isSaving { Text(model.saveProgress >= 1 ? "Finishing save…" : "Saving audio…"); Text(model.saveStarted, style: .timer).monospacedDigit() } else { Image(systemName: "arrow.down.to.line"); Text(saveTitle).lineLimit(1).minimumScaleFactor(0.8) }; Spacer() }.frame(height: 26)
+            }.buttonStyle(.borderedProminent).controlSize(.large).disabled(!model.canSave)
+            if model.isSaving { ProgressView(value: model.saveProgress) }
+            else if let notice = model.saveNotice {
+                Label(notice, systemImage: model.justSaved ? "checkmark.circle.fill" : "exclamationmark.triangle").font(.caption).fixedSize(horizontal: false, vertical: true)
+                if model.saveFailed { Button("Open clips folder") { ClipLibrary.shared.openFolder() }.buttonStyle(.link) }
+            }
+            else if shortcut.enabled { HStack { Text("Quick save"); Spacer(); Text(shortcut.title).fontWeight(.medium) }.font(.caption).foregroundStyle(.secondary) }
+            if model.gapInSelection {
+                Text("This selection includes a brief audio interruption.").font(.caption).foregroundStyle(.secondary)
+            }
             if let error = model.error {
                 HStack(alignment: .top) { Label(error, systemImage: "exclamationmark.triangle.fill").fixedSize(horizontal: false, vertical: true); Spacer(); Button { model.error = nil } label: { Image(systemName: "xmark") }.buttonStyle(.plain).help("Dismiss") }.font(.caption).foregroundStyle(.red)
             }
@@ -87,7 +115,7 @@ struct ReplayMenu: View {
             } else if !model.isRunning && !model.isStarting && !model.hasFrozenHistory && model.previousSeconds == 0 {
                 Text("Start to capture your microphone and system audio. Allow access when macOS asks.").font(.caption).foregroundStyle(.secondary)
             }
-            if model.screenEnabled && model.isRunning { screenFeedback }
+            if model.screenEnabled && model.isRunning && !model.screenIsRecording { screenFeedback }
             if model.previousSeconds > 0 {
                 HStack {
                     Text("Previous · " + timeLabel(model.previousSeconds))
@@ -99,30 +127,19 @@ struct ReplayMenu: View {
                         Button("Discard previous recording", role: .destructive) { model.discardPrevious() }
                     }
             }
-            HStack(alignment: .firstTextBaseline) {
-                Text("History").font(.subheadline.weight(.medium)); Spacer()
-                Text("\(timeLabel(model.availableSeconds)) available").font(.caption).foregroundStyle(.secondary)
+            if model.lastSaved != nil {
+                Button { model.openLatest() } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "play.rectangle").font(.title2).foregroundStyle(Color.accentColor)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Latest clip").fontWeight(.medium)
+                            Text(model.latestSummary).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Image(systemName: "arrow.up.right").foregroundStyle(.secondary)
+                    }.padding(10).background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
+                }.buttonStyle(.plain)
             }
-            ProgressView(value: min(Double(model.availableSeconds) / Double(max(1, model.minutes * 60)), 1)).tint(model.isRunning ? .accentColor : .gray).help("Up to \(model.minutes) minutes kept in memory")
-            HStack(spacing: 7) {
-                ForEach([30, 120, 300], id: \.self) { seconds in
-                    Button(timeLabel(seconds)) { model.quickSeconds = seconds }
-                        .buttonStyle(DurationButtonStyle(selected: selectedSeconds == seconds))
-                        .disabled(seconds > model.minutes * 60)
-                }
-                Menu { ForEach(1...model.minutes, id: \.self) { minute in Button(timeLabel(minute * 60)) { model.quickSeconds = minute * 60 } } } label: { Image(systemName: "ellipsis").frame(width: 22) }.menuStyle(.borderlessButton).fixedSize().help("More durations")
-            }
-            if model.gapInSelection {
-                Text("This selection includes a brief audio interruption.").font(.caption).foregroundStyle(.secondary)
-            }
-            Button { model.save(seconds: selectedSeconds) } label: {
-                HStack { Spacer(); if model.isSaving { Text(model.saveProgress >= 1 ? "Finishing save…" : "Saving audio…"); Text(model.saveStarted, style: .timer).monospacedDigit() } else { Image(systemName: "arrow.down.to.line"); Text("Save last \(timeLabel(model.selectedDuration > 0 ? model.selectedDuration : selectedSeconds))") }; Spacer() }.frame(height: 26)
-            }.buttonStyle(.borderedProminent).controlSize(.large).disabled(!model.canSave)
-            if model.isSaving { ProgressView(value: model.saveProgress) }
-            else if let notice = model.saveNotice {
-                Label(notice, systemImage: model.justSaved ? "checkmark.circle.fill" : "info.circle").font(.caption).fixedSize(horizontal: false, vertical: true)
-            }
-            else if shortcut.enabled { HStack { Text("Quick save"); Spacer(); Text(shortcut.title).fontWeight(.medium) }.font(.caption).foregroundStyle(.secondary) }
             if model.hasFrozenHistory && !model.isFreezing {
                 Button("Discard paused history", role: .destructive) { discardPaused = true }
                     .buttonStyle(.link).font(.caption).disabled(model.isSaving)
@@ -136,10 +153,40 @@ struct ReplayMenu: View {
                 Button { SearchOverlay.shared.show() } label: { Label("Search clips", systemImage: "magnifyingglass") }
                     .buttonStyle(.plain).help(searchShortcut.enabled ? "Search clips (\(searchShortcut.title))" : "Search clips")
                 Spacer()
-                Button { model.toggle() } label: { Label(model.isStarting || model.permissionNeeded ? "Cancel" : model.isRunning ? "Pause" : model.error != nil ? "Retry" : model.hasFrozenHistory ? "Resume" : "Start", systemImage: model.isRunning ? "pause.fill" : "play.fill") }.buttonStyle(.plain).disabled(model.isFreezing)
             }.font(.subheadline)
         }
     }
+    private var coverageLabel: String {
+        guard model.availableSeconds > 0 else { return "No audio available yet" }
+        return model.timeline?.summary ?? "Checking available history…"
+    }
+
+    private var saveTitle: String {
+        guard let timeline = model.timeline else { return "Save last " + timeLabel(selectedSeconds) }
+        if timeline.video?.isEmpty == true { return "Save " + timeLabel(model.selectedDuration) + " audio" }
+        return "Save " + timeline.summary
+    }
+
+    private func track(_ name: String, color: Color, ranges: [Range<Double>]) -> some View {
+        HStack(spacing: 8) {
+            Text(name).font(.caption).foregroundStyle(.secondary).frame(width: 42, alignment: .leading)
+            Canvas { context, size in
+                let bounds = CGRect(origin: .zero, size: size)
+                context.fill(Path(bounds), with: .color(.secondary.opacity(0.15)))
+                guard let timeline = model.timeline, !timeline.audio.isEmpty else { return }
+                let scale = size.width / (timeline.end - timeline.audio.lowerBound)
+                func rect(_ range: Range<Double>) -> CGRect {
+                    CGRect(x: (range.lowerBound - timeline.audio.lowerBound) * scale, y: 0,
+                           width: max(1, (range.upperBound - range.lowerBound) * scale), height: size.height)
+                }
+                for range in ranges { context.fill(Path(rect(range)), with: .color(color)) }
+                if name == "Audio" {
+                    for gap in timeline.gaps { context.fill(Path(rect(gap)), with: .color(.orange)) }
+                }
+            }.frame(height: 9).clipShape(Capsule())
+        }
+    }
+
     private func openPrivacy(_ pane: String) {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_" + pane) {
             NSWorkspace.shared.open(url)

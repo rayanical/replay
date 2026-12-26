@@ -75,7 +75,12 @@ final class ClipLibrary: NSObject, ObservableObject, AVAudioPlayerDelegate, NSWi
     private var refreshCache: [URL: CachedClip] = [:]
     private var directory: URL { ReplayModel.shared.clipsDirectory }
 
-    func open() {
+    @Published var searchText = ""
+    func open(selecting url: URL? = nil) {
+        if let url {
+            searchText = ""
+            selected = url
+        }
         refresh()
         if window == nil {
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 490), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
@@ -95,7 +100,9 @@ final class ClipLibrary: NSObject, ObservableObject, AVAudioPlayerDelegate, NSWi
         refreshGeneration += 1; let generation = refreshGeneration; let directory = directory
         refreshQueue.async { [weak self] in
             guard let self else { return }
-            let urls = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [], options: [.skipsHiddenFiles])) ?? []
+            // Enumeration can resolve a symlink in the parent directory. Keep the same URL identity as the exporter.
+            let entries = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [], options: [.skipsHiddenFiles])) ?? []
+            let urls = entries.map { directory.appendingPathComponent($0.lastPathComponent, isDirectory: false) }
             var nextCache: [URL: CachedClip] = [:]
             for url in urls where url.pathExtension.lowercased() == "m4a" {
                 guard let audio = FileStamp.read(url) else { continue }
@@ -347,6 +354,7 @@ final class ClipLibrary: NSObject, ObservableObject, AVAudioPlayerDelegate, NSWi
             Task { await SemanticClipSearch.shared.invalidate([clip.url]) }
             if let index = transcriptionQueue.firstIndex(of: clip.url) { transcriptionQueue[index] = destination; persistAutomaticQueue() }
             clipErrors[destination] = clipErrors.removeValue(forKey: clip.url)
+            if ReplayModel.shared.lastSaved == clip.url { ReplayModel.shared.lastSaved = destination }
             if transcriptClip == clip.url { transcriptClip = destination }; selected = destination; refresh()
         }
         catch { self.error = "Could not rename clip: \(error.localizedDescription)" }
@@ -366,6 +374,7 @@ final class ClipLibrary: NSObject, ObservableObject, AVAudioPlayerDelegate, NSWi
             persistAutomaticQueue()
             clipErrors[clip.url] = nil
             if transcriptClip == clip.url { transcriptClip = nil; transcript = nil }
+            if ReplayModel.shared.lastSaved == clip.url { ReplayModel.shared.lastSaved = nil }
             if selected == clip.url { selected = nil }; refresh()
         }
         catch { self.error = "Could not move clip to Trash: \(error.localizedDescription)" }

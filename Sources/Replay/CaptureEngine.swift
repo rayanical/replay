@@ -473,6 +473,34 @@ final class CaptureEngine {
     func saveLast(minutes: Int, to url: URL, completion: @escaping (Result<Void, Error>) -> Void) {
         saveLast(seconds: minutes * 60, to: url, completion: completion)
     }
+    private func exportEnd(_ store: HybridBuffer, frame: Int64) -> UInt64? {
+        guard let start = alignmentStartNanoseconds, outputRate > 0 else { return previousEndNanoseconds }
+        let current = start + UInt64((Double(segmentFrames) / outputRate * 1e9).rounded())
+        let delay = UInt64((Double(max(0, store.totalFrames - frame)) / store.sampleRate * 1e9).rounded())
+        return current >= delay ? current - delay : nil
+    }
+
+    let sessionID = UUID()
+    struct History {
+        let session: UUID
+        let end: Double
+        let available: Double
+        let gaps: [Range<Double>]
+    }
+
+    func readHistory(_ completion: @escaping (History) -> Void) {
+        writer.async {
+            guard let store = self.store,
+                  let host = self.exportEnd(store, frame: store.exportableEnd) else { return }
+            let end = Double(host) / 1e9
+            let origin = end - Double(store.exportableEnd) / store.sampleRate
+            let gaps = store.interruptions.map { gap in
+                (origin + Double(gap.lowerBound) / store.sampleRate)..<(origin + Double(gap.upperBound) / store.sampleRate)
+            }
+            completion(History(session: self.sessionID, end: end, available: Double(store.availableFrames) / store.sampleRate, gaps: gaps))
+        }
+    }
+
     func saveLast(seconds: Int, to url: URL, progress: @escaping (Double) -> Void = { _ in }, snapshotReady: ((UInt64?, TimeInterval) -> Void)? = nil, completion: @escaping (Result<Void, Error>) -> Void) {
         writer.async { [weak self] in
             do {
@@ -482,12 +510,7 @@ final class CaptureEngine {
                     guard !self.reportedFailure.load(ordering: .acquiring) else { throw ReplayError.message("Capture is stopping; retry saving shortly") }
                 }
                 let snapshot = try store.snapshot(seconds: seconds)
-                let end: UInt64?
-                if let start = self.alignmentStartNanoseconds, self.outputRate > 0 {
-                    let currentEnd = start + UInt64((Double(self.segmentFrames) / self.outputRate * 1_000_000_000).rounded())
-                    let bufferedDelay = UInt64((Double(max(0, store.totalFrames - snapshot.end)) / store.sampleRate * 1_000_000_000).rounded())
-                    end = currentEnd >= bufferedDelay ? currentEnd - bufferedDelay : nil
-                } else { end = self.previousEndNanoseconds }
+                let end = exportEnd(store, frame: snapshot.end)
                 snapshotReady?(end, Double(snapshot.validFrames) / store.sampleRate)
                 DispatchQueue.global(qos: .userInitiated).async { do { try HybridBuffer.export(snapshot: snapshot, to: url, progress: progress); completion(.success(())) } catch { completion(.failure(error)) } }
             } catch { completion(.failure(error)) }

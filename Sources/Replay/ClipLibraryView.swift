@@ -7,7 +7,6 @@ private func clipTime(_ seconds: TimeInterval) -> String {
 }
 struct ClipLibraryView: View {
     @ObservedObject var library: ClipLibrary
-    @State private var searchText = ""
     @State private var renaming: SavedClip?
     @State private var renameText = ""
     @State private var renamingFiles = false
@@ -24,7 +23,7 @@ struct ClipLibraryView: View {
                 Spacer()
                 Button { library.openFolder() } label: { Label("Open Folder", systemImage: "folder") }
             }.padding(20)
-            HStack { Image(systemName: "magnifyingglass").foregroundStyle(.secondary); TextField("Search clips and transcripts", text: $searchText).textFieldStyle(.plain); if !searchText.isEmpty { Button { searchText = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain) } }.padding(.horizontal, 20).padding(.bottom, 12)
+            HStack { Image(systemName: "magnifyingglass").foregroundStyle(.secondary); TextField("Search clips and transcripts", text: $library.searchText).textFieldStyle(.plain); if !library.searchText.isEmpty { Button { library.searchText = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain) } }.padding(.horizontal, 20).padding(.bottom, 12)
             Divider()
             if library.clips.isEmpty {
                 Spacer()
@@ -94,7 +93,7 @@ struct ClipLibraryView: View {
         }
         .onAppear { library.refresh() }
         .onChange(of: library.selected) { _, _ in isScrubbing = false }
-        .onChange(of: searchText) { _, _ in
+        .onChange(of: library.searchText) { _, _ in
             if let selected = library.selected, !filteredClips.contains(where: { $0.url == selected }) { library.selected = filteredClips.first?.url }
         }
         .alert(renamingFiles ? "Rename files" : "Edit clip title", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
@@ -116,10 +115,10 @@ struct ClipLibraryView: View {
     }
     private func hits(_ clip: SavedClip) -> [TranscriptSegment] {
         guard let document = library.transcriptIndex[clip.url] else { return [] }
-        return TranscriptSearch.matching(document, query: searchText)
+        return TranscriptSearch.matching(document, query: library.searchText)
     }
     private var filteredClips: [SavedClip] {
-        let term = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let term = library.searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !term.isEmpty else { return library.clips }
         let key = TranscriptSearch.searchKey(term)
         return library.clips.filter { clip in

@@ -13,7 +13,11 @@ import ScreenCaptureKit
     for minutes in [1, 15, 60] { model.minutes = minutes; precondition(model.minutes == minutes) }
     model.minutes = 0; precondition(model.minutes == 1)
     model.minutes = 61; precondition(model.minutes == 60)
-    model.minutes = 15; model.quickSeconds = 30
+    model.minutes = 15; model.quickSeconds = 120
+    model.availableSeconds = 18
+    precondition(model.selectedDuration == 18 && model.quickSeconds == 120)
+    model.availableSeconds = 0
+    model.quickSeconds = 30
     model.automaticallyTranscribe = false; model.setBufferMode(.pcm); model.setScreenEnabled(true)
     var attempts = 0
     var access = false
