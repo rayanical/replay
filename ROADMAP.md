@@ -1,5 +1,7 @@
 # Timefold roadmap
 
+> **Historical plan.** Use the [six-phase implementation handoff](AGENT-HANDOFF.md) for current priorities, shipped behavior, and acceptance tests. The November experiments below remain useful background.
+
 Updated 20 November 2026. This is a proposed delivery plan, not an implementation report.
 
 Timefold should let you recover a moment you remember without requiring you to remember when it happened. Keep the menu-bar app small, recording inexpensive, and processing local. The next addition is a keyboard search overlay with timestamped results. Screen-text search, useful names, and optional three-hour history follow.
