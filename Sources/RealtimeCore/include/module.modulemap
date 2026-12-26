@@ -1,0 +1,4 @@
+module RealtimeCore {
+    header "RealtimeCore.h"
+    export *
+}

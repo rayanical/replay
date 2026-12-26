@@ -1,0 +1,15 @@
+# Local models for genuinely whispered speech
+
+## PALF-Whisper-small: a directly downloadable whisper-specialized candidate
+
+The [model author's card](https://huggingface.co/jankoko/PALF-Whisper-small) describes a MIT-licensed English Whisper-small checkpoint fine-tuned on both normal and whispered wTIMIT-US with F0-based masking. The author reports 11.5% whispered WER versus 13.7% for the same untuned Whisper-small, and 5.0% normal-speech WER for both. Its 0.8-point whispered improvement versus the author's SpecAugment comparator is reported as significant (p=0.002); this is not a significance claim for the zero-shot comparison. The [model repository](https://huggingface.co/jankoko/PALF-Whisper-small/tree/main) lists 967 MB of safetensors weights. It is not yet validated as a drop-in for the Mac app: processor assets, MPS or Core ML conversion, runtime, peak memory, and word timestamps require verification. The reported wTIMIT results are the author's, not independent proof of performance on FaceTime, and do not compare Parakeet or Apple. The table's reported dataset-specific numbers should not be compared to results on other datasets.
+
+## OpenAI Whisper large-v3: practical off-the-shelf local comparator
+
+[Whisper large-v3](https://huggingface.co/openai/whisper-large-v3) is a downloadable general-purpose speech model. [WhisperKit](https://github.com/argmaxinc/argmax-oss-swift) and [whisper.cpp](https://github.com/ggml-org/whisper.cpp) support on-device Apple Silicon execution. Unlike PALF, large-v3 is not established here as whisper-specialized. An experimenter's [published results](https://github.com/danielrosehill/Whisper-WPM-Background-Noise-Eval/blob/main/results.md) report word error rates of 0%, 0%, and 0.72% on three whispered recordings, but all are one speaker with no background noise and the experiment ran a hosted Fireworks implementation. This is preliminary evidence only, not a reliable general accuracy or local speed estimate.
+
+A separate [paper](https://arxiv.org/html/2407.21211v2) reports 18.8% WER for stock **Whisper large-v2** on the whispered Irish CHAINS data; this is not a score for large-v3. The paper's custom fine-tuned WavLM Base+ obtains 9.22% WER there. The paper links code rather than clearly identifying a downloadable trained checkpoint, and it used normal Irish speech from CHAINS during training, so it is a research direction rather than a validated package for this application.
+
+## What must be tested
+
+Use the same human-verified real whispered recordings and normal-speech controls for each model, scoring word errors, omissions in quiet segments, false words during silence, warm and cold load, end-to-end time, disk and peak memory. Test the original and optional bounded gain while leaving clips unmodified. On-device processing only; do not upload recordings. Avoid interpreting a model's name as evidence that it handles real whispers. No accuracy claim about this user's audio is justified without a reference transcript.

@@ -1,0 +1,5 @@
+Timefold includes FluidAudio, copyright Fluid Inference Community contributors, licensed under the Apache License 2.0. See LICENSE.FluidAudio.txt and https://github.com/FluidInference/FluidAudio.
+
+The optional Parakeet engine downloads FluidInference's Core ML conversion of NVIDIA Parakeet TDT 0.6B v3, licensed under Creative Commons Attribution 4.0 International. Model and attribution: https://huggingface.co/FluidInference/parakeet-tdt-0.6b-v3-coreml . License: https://creativecommons.org/licenses/by/4.0/ . The model is a Core ML conversion of NVIDIA's original Parakeet model; see the model card for details.
+
+Optional semantic search uses a quantized copy of sentence-transformers/all-MiniLM-L6-v2, under Apache 2.0. Model: https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2. The ONNX conversion is from Qdrant: https://huggingface.co/Qdrant/all-MiniLM-L6-v2-onnx. Microsoft ONNX Runtime is licensed under MIT. See SemanticSearch for the licenses and notices.

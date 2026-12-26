@@ -1,0 +1,98 @@
+import Foundation
+import AVFoundation
+import CoreMedia
+import CoreVideo
+import CoreGraphics
+import Darwin
+
+@main struct Check {
+ @MainActor static func main() async throws {
+  let dir = FileManager.default.temporaryDirectory.appendingPathComponent("timefold-save-integration-" + UUID().uuidString, isDirectory: true)
+  try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+  defer { try? FileManager.default.removeItem(at: dir) }
+  setenv("TIMEFOLD_TEST_CLIPS_DIRECTORY", dir.path, 1)
+  let base = CMClockGetTime(CMClockGetHostTimeClock()).seconds
+  let nanos = UInt64((base * 1_000_000_000).rounded())
+  let audio = try CaptureEngine(minutes: 1, mode: .pcm) { message in fputs("Audio test error: \(message)\n", stderr) }
+  try audio.configureTest(outputRate: 48000, micRate: 48000, systemStartNanos: nanos, micStartNanos: nanos)
+  defer { audio.stopTest() }
+  let data = (0..<4800).map { Float(sin(2 * Double.pi * 440 * Double($0) / 48000) * 0.2) }
+  let silence = Array(repeating: Float.zero, count: data.count)
+  for i in 0..<30 {
+   var mic = i < 18 ? silence : data
+   if i == 17 { mic.replaceSubrange(2400..<4800, with: data[2400..<4800]) }
+   audio.injectTest(system: data, microphone: mic)
+  }
+  let screen = try ScreenReplay(minutes: 1) { message in fputs("Screen test error: \(message)\n", stderr) }
+  screen.configureTest(width: 320, height: 180); defer { screen.stopAndWait() }
+  // Screen history starts 400 ms after the requested audio clip.
+  for i in 21..<45 {
+   var pixel: CVPixelBuffer?; guard CVPixelBufferCreate(kCFAllocatorDefault, 320, 180, kCVPixelFormatType_32BGRA, [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &pixel) == kCVReturnSuccess, let pixel else { fatalError("pixel buffer") }
+   CVPixelBufferLockBaseAddress(pixel, []); memset(CVPixelBufferGetBaseAddress(pixel), i < 22 ? 20 : 230, CVPixelBufferGetDataSize(pixel)); CVPixelBufferUnlockBaseAddress(pixel, [])
+   var desc: CMVideoFormatDescription?; CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: pixel, formatDescriptionOut: &desc)
+   var time=CMSampleTimingInfo(duration: CMTime(value:1,timescale:15),presentationTimeStamp: CMTime(seconds:base + Double(i)/15,preferredTimescale:48000),decodeTimeStamp:.invalid)
+   var sample: CMSampleBuffer?; CMSampleBufferCreateReadyWithImageBuffer(allocator:kCFAllocatorDefault,imageBuffer:pixel,formatDescription:desc!,sampleTiming:&time,sampleBufferOut:&sample)
+   screen.feedTest(sample!); try await Task.sleep(nanoseconds: 60_000_000)
+  }
+  let model = ReplayModel.shared; model.automaticallyTranscribe = false; model.configureScreenSaveTest(capture: audio, screen: screen)
+  model.save(seconds: 2)
+  let deadline=Date().addingTimeInterval(30)
+  while Date() < deadline {
+   if let saved=model.lastSaved, !model.isSaving, !ClipLibrary.shared.screenExports.contains(saved), FileManager.default.fileExists(atPath:saved.appendingPathExtension("mov").path) {
+    let asset=AVURLAsset(url:saved.appendingPathExtension("mov")); let duration=try await asset.load(.duration).seconds
+    guard try await asset.loadTracks(withMediaType:.video).count == 1, try await asset.loadTracks(withMediaType:.audio).count == 1, abs(duration - 1.6) < 0.05 else { fatalError("Screen save did not trim to the shared media range") }
+    let audioFile = try AVAudioFile(forReading: saved.appendingPathExtension("mov"), commonFormat: .pcmFormatFloat32, interleaved: false)
+    guard audioFile.processingFormat.channelCount == 3,
+          let pcm = AVAudioPCMBuffer(pcmFormat: audioFile.processingFormat, frameCapacity: 48_000) else {
+     fatalError("Screen save did not preserve separate channels")
+    }
+    try audioFile.read(into: pcm)
+    guard let mic = pcm.floatChannelData?[0],
+          let sample = (0..<Int(pcm.frameLength)).first(where: { abs(mic[$0]) > 0.1 }),
+          abs(Double(sample) / 48_000 - 0.35) < 0.02 else {
+     fatalError("Screen clip moved the audible marker")
+    }
+    let info=try saved.resourceValues(forKeys:[.fileSizeKey,.contentModificationDateKey])
+    let clip=SavedClip(url:saved,date:info.contentModificationDate ?? .distantPast,bytes:Int64(info.fileSize ?? 0),duration:duration)
+    try TranscriptFiles.write(TranscriptDocument(version:1,engine:"test",created:Date(),segments:[.init(source:"Microphone",start:0.75,end:1,text:"example")]),for:saved)
+    guard let timing = CaptionFiles.readTiming(for: saved), abs(timing.audioOffset - 0.4) < 0.001,
+          try CaptionFiles.synchronize(for: saved),
+          try String(contentsOf: CaptionFiles.subtitleURL(for: saved), encoding: .utf8) == "1\n00:00:00,350 --> 00:00:00,600\nMic: example\n" else {
+     fatalError("Caption timestamps did not follow the trimmed audio")
+    }
+    ClipLibrary.shared.editTitle(clip, to: "Synthetic sync marker")
+    guard ClipTitles.read(for: saved) == "Synthetic sync marker" else { fatalError("Title was not persisted") }
+    ClipLibrary.shared.rename(clip,to:"Renamed synthetic clip")
+    let renamed=dir.appendingPathComponent("Renamed synthetic clip.m4a")
+    guard FileManager.default.fileExists(atPath:renamed.path), FileManager.default.fileExists(atPath:renamed.appendingPathExtension("mov").path), TranscriptFiles.read(renamed) != nil, CaptionFiles.readTiming(for:renamed) != nil, FileManager.default.fileExists(atPath:CaptionFiles.subtitleURL(for:renamed).path), !FileManager.default.fileExists(atPath:saved.path) else { fatalError("Rename did not keep audio, video and transcript together") }
+    guard ClipTitles.read(for: renamed) == "Synthetic sync marker", ClipTitles.read(for: saved) == nil else {
+     fatalError("Rename did not keep the title with the clip")
+    }
+    print("Save aligns captions and video; rename keeps audio, video, transcript, timing and captions together")
+    let unavailable = try ScreenReplay(minutes: 1) { _ in }
+    defer { unavailable.stopAndWait() }
+    model.configureScreenSaveTest(capture: audio, screen: unavailable)
+    model.save(seconds: 1)
+    let retryDeadline = Date().addingTimeInterval(10)
+    while Date() < retryDeadline {
+     if let fallback = model.lastSaved, fallback != saved, !model.isSaving,
+        !ClipLibrary.shared.screenExports.contains(fallback) {
+      let recovered = try AVAudioFile(forReading: fallback)
+      guard model.isRunning, model.error?.contains("Audio saved, but screen replay failed") == true,
+            recovered.processingFormat.channelCount == 3, recovered.length == 48_000,
+            !FileManager.default.fileExists(atPath: fallback.appendingPathExtension("mov").path) else {
+       fatalError("Failed video snapshot hid or damaged the saved audio")
+      }
+      print("A failed screen snapshot leaves the audio playable and recording active")
+      return
+     }
+     try await Task.sleep(nanoseconds: 100_000_000)
+    }
+    fatalError("Audio fallback save timed out")
+   }
+   if let error=model.error { fatalError("Screen save failed: \(error)") }
+   try await Task.sleep(nanoseconds:100_000_000)
+  }
+  fatalError("Screen save timed out")
+ }
+}
