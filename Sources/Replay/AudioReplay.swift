@@ -13,6 +13,7 @@ import AppKit
             HStack(spacing: 3) {
                 Image(systemName: model.error != nil || model.permissionNeeded ? "exclamationmark.circle.fill" : model.isSaving ? "arrow.down.circle.fill" : model.justSaved ? "checkmark.circle.fill" : (model.isStarting || model.isFreezing) ? "hourglass.circle" : (model.status == .recording ? "waveform.circle.fill" : "waveform.circle"))
                 if model.screenIsRecording { Image(systemName: "rectangle.fill").font(.system(size: 8)) }
+                else if model.screenUnavailable { Image(systemName: "rectangle.slash").font(.system(size: 10)) }
             }
         }.menuBarExtraStyle(.window)
     }
@@ -86,17 +87,7 @@ struct ReplayMenu: View {
             } else if !model.isRunning && !model.isStarting && !model.hasFrozenHistory && model.previousSeconds == 0 {
                 Text("Start to capture your microphone and system audio. Allow access when macOS asks.").font(.caption).foregroundStyle(.secondary)
             }
-            if model.screenNeedsRetry {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(model.screenStatus ?? "Screen replay unavailable").fixedSize(horizontal: false, vertical: true)
-                    HStack {
-                        Button("Retry screen") { model.startScreenReplay() }
-                        Button("Screen settings") { openPrivacy("ScreenCapture") }
-                    }.buttonStyle(.link)
-                }.font(.caption)
-            } else if model.screenEnabled && model.isRunning {
-                Label(model.screenStatus ?? "Starting screen replay…", systemImage: "rectangle.on.rectangle").font(.caption).foregroundStyle(.secondary)
-            }
+            if model.screenEnabled && model.isRunning { screenFeedback }
             if model.previousSeconds > 0 {
                 HStack {
                     Text("Previous · " + timeLabel(model.previousSeconds))
@@ -155,23 +146,37 @@ struct ReplayMenu: View {
         }
     }
 
+    private var screenFeedback: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            switch model.screenState {
+            case .off:
+                Text("Screen replay will start with recording.")
+            case .starting:
+                Label("Starting screen replay…", systemImage: "rectangle.on.rectangle")
+            case .recording:
+                Label("Screen replay on", systemImage: "rectangle.fill")
+            case .needsAccess:
+                Label("Allow screen recording and Timefold will resume automatically.", systemImage: "rectangle.slash")
+                Button("Open Screen Recording Settings") { openPrivacy("ScreenCapture") }.buttonStyle(.link)
+            case .unavailable(let reason):
+                Label("Screen unavailable · Reconnecting automatically", systemImage: "rectangle.slash")
+                Text(reason).foregroundStyle(.secondary)
+            }
+        }.font(.caption).fixedSize(horizontal: false, vertical: true)
+    }
+
     private var settings: some View {
         VStack(alignment: .leading, spacing: 14) {
             if let error = model.settingsNotice { Label(error, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
             HStack { Text("Keep history"); Spacer(); Picker("Keep history", selection: $model.minutes) { ForEach(1...60, id: \.self) { Text("\($0) min").tag($0) } }.labelsHidden().frame(width: 105) }
-            Toggle("Screen replay", isOn: Binding(get: { model.screenEnabled }, set: { model.setScreenEnabled($0) })).disabled(model.screenStarting)
+            Toggle("Screen replay", isOn: Binding(get: { model.screenEnabled }, set: { model.setScreenEnabled($0) }))
             if model.screenEnabled {
-                Picker("Screen format", selection: $model.screenFormat) {
-                    Text("H.264 · Compatible").tag(ScreenReplay.Format.h264)
-                    Text("HEVC · Smaller").tag(ScreenReplay.Format.hevc)
-                }
-                Text("Temporary disk estimate · \(Int(Double(model.minutes * model.screenFormat.bitRate) * 60 / 8_000_000)) MB").font(.caption).foregroundStyle(.secondary)
-                Text(model.screenIsRecording || model.screenStarting
-                     ? "Format changes apply next time screen replay starts."
-                     : "Main display · up to 1080p at 15 fps · temporary disk history")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                screenFeedback
+                Text("Main display · HEVC · up to 1080p at 15 fps")
+                    .font(.caption).foregroundStyle(.secondary)
+                Text("Temporary disk estimate · \(model.minutes * ScreenReplay.bitRate * 60 / 8_000_000) MB")
+                    .font(.caption).foregroundStyle(.secondary)
             }
-            if let screenStatus = model.screenStatus, screenStatus != "Screen replay on" { Text(screenStatus).font(.caption).foregroundStyle(.secondary) }
             DisclosureGroup("Advanced") {
                 VStack(alignment: .leading, spacing: 6) {
                     Picker("Audio buffer", selection: Binding(get: { model.bufferMode }, set: { model.setBufferMode($0) })) {

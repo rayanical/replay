@@ -1,6 +1,7 @@
 import Foundation
+import ScreenCaptureKit
 @main struct DurationSettingsCheck {
- static func main() {
+ @MainActor static func main() async throws {
     UserDefaults.standard.removeObject(forKey: "bufferMode")
     let model = ReplayModel.shared
     precondition(model.bufferMode == .aac)
@@ -14,17 +15,61 @@ import Foundation
     model.minutes = 61; precondition(model.minutes == 60)
     model.minutes = 15; model.quickSeconds = 30
     model.automaticallyTranscribe = false; model.setBufferMode(.pcm); model.setScreenEnabled(true)
-    model.screenFormat = .hevc
-    model.failScreenReplayTest()
-    precondition(model.error == nil)
-    precondition(model.screenEnabled && !model.screenIsRecording && model.screenStatus?.contains("unavailable") == true)
+    var attempts = 0
+    var access = false
+    model.hasScreenAccess = { access }
+    model.beginScreenStream = { _ in
+        attempts += 1
+        if attempts == 1 { throw NSError(domain: SCStreamErrorDomain, code: SCStreamError.Code.userDeclined.rawValue) }
+        if attempts == 2 { throw ReplayError.message("Display disconnected") }
+    }
+    model.isRunning = true
+    model.checkScreenReplay()
+    try await waitUntil { model.screenState == .needsAccess }
+    let later = ProcessInfo.processInfo.systemUptime + 60
+    model.checkScreenReplay(now: later)
+    precondition(attempts == 1 && model.screenEnabled && model.isRunning && model.error == nil)
+    access = true
+    model.checkScreenReplay(now: later + 3)
+    try await waitUntil { model.screenState == .unavailable("Display disconnected") }
+    model.checkScreenReplay()
+    precondition(attempts == 2)
+    model.checkScreenReplay(now: later + 10)
+    model.checkScreenReplay(now: later + 11)
+    try await waitUntil { model.screenIsRecording }
+    precondition(attempts == 3 && !model.screenUnavailable)
+    model.failScreenReplayTest(ReplayError.message("Interrupted"))
+    model.checkScreenReplay(now: later + 30)
+    try await waitUntil { model.screenIsRecording }
+    precondition(attempts == 4 && model.isRunning)
     let relaunched = ReplayModel()
     precondition(relaunched.screenEnabled && relaunched.minutes == 15 && relaunched.quickSeconds == 30)
     precondition(!relaunched.automaticallyTranscribe && relaunched.bufferMode == .pcm)
-    precondition(relaunched.screenFormat == .hevc)
-    relaunched.screenFormat = .h264
-    relaunched.setScreenEnabled(false)
-    precondition(!ReplayModel().screenEnabled)
-    print("Preferences survive restart and screen failure; explicit disable persists")
+    model.failScreenReplayTest(NSError(domain: SCStreamErrorDomain, code: SCStreamError.Code.userStopped.rawValue))
+    model.checkScreenReplay(now: later + 60)
+    precondition(!model.screenEnabled && model.screenState == .off && model.isRunning)
+    model.setScreenEnabled(true)
+    model.setScreenEnabled(false)
+    try await Task.sleep(for: .milliseconds(30))
+    precondition(attempts == 4 && !ReplayModel().screenEnabled && !model.screenIsRecording)
+    var pending: CheckedContinuation<Void, Never>?
+    model.beginScreenStream = { _ in
+        await withCheckedContinuation { pending = $0 }
+    }
+    model.setScreenEnabled(true)
+    try await waitUntil { pending != nil }
+    model.setScreenEnabled(false)
+    pending?.resume()
+    try await Task.sleep(for: .milliseconds(30))
+    precondition(model.screenState == .off && !model.screenEnabled && model.isRunning)
+    print("Screen recovery follows permission and availability, honors Stop Sharing and cancels pending starts")
+ }
+
+ @MainActor static func waitUntil(_ ready: () -> Bool) async throws {
+    for _ in 0..<200 {
+        if ready() { return }
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    fatalError("Timed out waiting for screen replay state")
  }
 }

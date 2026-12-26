@@ -6,12 +6,7 @@ import CoreMedia
 
 /// A video-only, disk-backed rolling buffer. The audio recorder remains separate.
 final class ScreenReplay: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
-    enum Format: String {
-        case h264, hevc
-        var codec: AVVideoCodecType { self == .hevc ? .hevc : .h264 }
-        var bitRate: Int { self == .hevc ? 1_500_000 : 3_000_000 }
-    }
-    private let format: Format
+    static let bitRate = 1_500_000
     fileprivate struct Segment { let url: URL; let start: Double; let end: Double }
     struct Snapshot {
         let directory: URL
@@ -40,7 +35,7 @@ final class ScreenReplay: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
     private var retention: TimeInterval
     private var stopping = false
     private var width = 0, height = 0
-    private let onError: (String) -> Void
+    private let onError: (Error) -> Void
     private let directory: URL
     private static let root: URL = {
         #if TIMEFOLD_TESTING
@@ -52,9 +47,8 @@ final class ScreenReplay: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
             .appendingPathComponent("Timefold/ScreenReplay", isDirectory: true)
     }()
 
-    init(minutes: Int, format: Format = .h264, onError: @escaping (String) -> Void) throws {
+    init(minutes: Int, onError: @escaping (Error) -> Void) throws {
         retention = Double(max(1, min(minutes, 60)) * 60)
-        self.format = format
         self.onError = onError
         directory = Self.root.appendingPathComponent("session-" + UUID().uuidString, isDirectory: true)
         super.init()
@@ -71,12 +65,7 @@ final class ScreenReplay: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
         }
     }
     func start() async throws {
-        let content: SCShareableContent
-        do {
-            content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        } catch let error as NSError where error.domain == SCStreamErrorDomain && error.code == SCStreamError.Code.userDeclined.rawValue {
-            throw ReplayError.message("macOS denied screen access. If Timefold already appears enabled, remove it from Screen & System Audio Recording, add the copy in Applications, then quit and reopen Timefold.")
-        }
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         let main = CGMainDisplayID()
         guard let display = content.displays.first(where: { $0.displayID == main }) ?? content.displays.first else { throw ReplayError.message("No display is available for screen replay.") }
         let scale = min(1.0, min(1920.0 / Double(display.width), 1080.0 / Double(display.height)))
@@ -109,7 +98,7 @@ final class ScreenReplay: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
             self.stopping = true; self.timer?.cancel(); self.timer = nil; self.rotate()
             self.afterFinishes {
                 do { if !keepingHistory && FileManager.default.fileExists(atPath: self.directory.path) { try FileManager.default.removeItem(at: self.directory) } }
-                catch { self.onError("Could not clear temporary screen history: \(error.localizedDescription)") }
+                catch { self.onError(error) }
                 completion?()
             }
             if let stream { Task { try? await stream.stopCapture() } }
@@ -152,7 +141,7 @@ final class ScreenReplay: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
     private func makeWriter(_ sample: CMSampleBuffer, time: Double) throws -> Writer {
         let url = directory.appendingPathComponent(UUID().uuidString + ".mov")
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
-        let settings: [String: Any] = [AVVideoCodecKey: format.codec, AVVideoWidthKey: width, AVVideoHeightKey: height, AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: format.bitRate, AVVideoMaxKeyFrameIntervalKey: 30, AVVideoAllowFrameReorderingKey: false]]
+        let settings: [String: Any] = [AVVideoCodecKey: AVVideoCodecType.hevc, AVVideoWidthKey: width, AVVideoHeightKey: height, AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: Self.bitRate, AVVideoMaxKeyFrameIntervalKey: 30, AVVideoAllowFrameReorderingKey: false]]
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
         input.expectsMediaDataInRealTime = true
         guard writer.canAdd(input) else { throw ReplayError.message("Screen video encoder unavailable.") }
@@ -209,7 +198,7 @@ final class ScreenReplay: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
         if let current = writer { current.writer.cancelWriting(); try? FileManager.default.removeItem(at: current.url); writer = nil }
         let oldStream = stream; stream = nil
         afterFinishes { try? FileManager.default.removeItem(at: self.directory) }
-        onError("Screen replay stopped: \(error.localizedDescription)")
+        onError(error)
         if let oldStream { Task { try? await oldStream.stopCapture() } }
     }
     /// Freeze completed segments using hard links so normal retention can continue.

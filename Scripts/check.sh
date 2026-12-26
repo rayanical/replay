@@ -32,7 +32,7 @@ swiftc -O -parse-as-library -I "$build_dir/Modules" -I .build/checkouts/FluidAud
 swiftc -O -D TIMEFOLD_TESTING -parse-as-library Sources/Replay/ScreenReplay.swift Tests/ScreenReplayCheck.swift -o "$bin_dir/screen-replay"
 "$bin_dir/screen-replay"
 "$bin_dir/screen-replay" --shifted
-"$bin_dir/screen-replay" --hevc --freeze
+"$bin_dir/screen-replay" --freeze
 # Exercise the real UI model and playback controller in isolated test processes.
 clang -O2 -I Sources/SemanticCore/include -c Sources/SemanticCore/SemanticCore.c -o "$bin_dir/semantic.o"
 for check in DurationSettingsCheck PlaybackSeekCheck ScreenSaveIntegrationCheck SearchOverlayCheck; do

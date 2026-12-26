@@ -1,6 +1,7 @@
 import Foundation
 import AVFoundation
 import AppKit
+import ScreenCaptureKit
 import ServiceManagement
 import Combine
 import Synchronization
@@ -31,12 +32,17 @@ final class ReplayModel: ObservableObject {
     @Published var isStarting = false
     @Published var isSaving = false
     @Published private(set) var screenEnabled = UserDefaults.standard.bool(forKey: "screenReplayEnabled")
-    @Published var screenFormat = ScreenReplay.Format(rawValue: UserDefaults.standard.string(forKey: "screenFormat") ?? "") ?? .h264 {
-        didSet { UserDefaults.standard.set(screenFormat.rawValue, forKey: "screenFormat") }
+    enum ScreenState: Equatable {
+        case off, starting, recording, needsAccess, unavailable(String)
     }
-    @Published private(set) var screenStarting = false
-    @Published private(set) var screenStatus: String?
-    var screenIsRecording: Bool { screenReplay != nil && !screenStarting && isRunning }
+    @Published private(set) var screenState: ScreenState = .off
+    var screenIsRecording: Bool { screenState == .recording && isRunning }
+    var screenUnavailable: Bool {
+        switch screenState {
+        case .needsAccess, .unavailable: return true
+        default: return false
+        }
+    }
     @Published var automaticallyTranscribe = UserDefaults.standard.object(forKey: "automaticallyTranscribe") as? Bool ?? true {
         didSet {
             UserDefaults.standard.set(automaticallyTranscribe, forKey: "automaticallyTranscribe")
@@ -67,7 +73,6 @@ final class ReplayModel: ObservableObject {
     private var permissionTimer: Timer?
     private var sleeping = false
     var canSave: Bool { (isRunning || hasFrozenHistory) && !isSaving && !isFreezing && availableSeconds > 0 }
-    var screenNeedsRetry: Bool { screenEnabled && isRunning && !screenStarting && screenReplay == nil }
     var selectedDuration: Int { min(quickSeconds, minutes * 60, availableSeconds) }
     var gapInSelection: Bool { includesGap(lastGap, seconds: selectedDuration) }
     private func includesGap(_ date: Date?, seconds: Int) -> Bool {
@@ -120,6 +125,12 @@ final class ReplayModel: ObservableObject {
     private var screenReplay: ScreenReplay?
     private var screenGeneration: UInt64 = 0
     private var screenStorageReady = true
+    private var nextScreenCheck: TimeInterval = 0
+    private var screenRetryDelay: TimeInterval = 2
+    private var screenStartTime: TimeInterval = 0
+    private var canPromptForScreen = false
+    var hasScreenAccess: () -> Bool = CGPreflightScreenCaptureAccess
+    var beginScreenStream: @MainActor (ScreenReplay) async throws -> Void = { try await $0.start() }
     private var observer: NSObjectProtocol?
     private var wakeObserver: NSObjectProtocol?
     private var resumeAfterSleep = false
@@ -128,7 +139,7 @@ final class ReplayModel: ObservableObject {
 
     func prepare() {
         if automaticallyTranscribe { ClipLibrary.shared.resumeAutomaticTranscriptions() }
-        do { try ScreenReplay.clearAbandoned() } catch { screenStorageReady = false; self.error = "Could not clear old screen history: \(error.localizedDescription)"; screenStatus = "Screen replay unavailable; restart Timefold to retry." }
+        do { try ScreenReplay.clearAbandoned() } catch { screenStorageReady = false }
         launchAtLogin = SMAppService.mainApp.status == .enabled
         observer = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
             guard let self else { return }
@@ -215,7 +226,7 @@ final class ReplayModel: ObservableObject {
         watchdog?.invalidate(); watchdog = nil
         isRunning = false; isFreezing = true; status = .pausing
         frozenAt = Date()
-        if !screenStarting {
+        if screenState == .recording {
             frozenScreen = screenReplay
             screenReplay = nil
             frozenScreen?.freeze()
@@ -336,7 +347,7 @@ final class ReplayModel: ObservableObject {
                         self.pause()
                         return true
                     }
-                    if self.screenEnabled { self.startScreenReplay() }
+                    self.checkScreenReplay()
                     self.error = nil
                     self.availableSeconds = previous == nil ? 0 : self.availableSeconds
                     self.status = previous == nil ? .waiting : .reconnecting
@@ -346,6 +357,7 @@ final class ReplayModel: ObservableObject {
                     self.watchdog = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] timer in
                         guard let self, self.generation == token, let capture = self.capture else { timer.invalidate(); return }
                         if capture.healthIssue() != nil { self.freezeAfterFailure(); return }
+                        self.checkScreenReplay()
                         guard capture.hasFreshAudio else { return }
                         if self.status != .recording {
                             if self.frozenAt != nil { self.lastGap = Date(); self.frozenAt = nil }
@@ -458,44 +470,85 @@ final class ReplayModel: ObservableObject {
     }
 
     func setScreenEnabled(_ enabled: Bool) {
-        screenEnabled = enabled; UserDefaults.standard.set(enabled, forKey: "screenReplayEnabled")
-        if enabled { if isRunning { startScreenReplay() } else { screenStatus = "Screen replay will start with recording." } }
-        else { stopScreenReplay() }
+        screenEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: "screenReplayEnabled")
+        canPromptForScreen = enabled
+        if enabled { checkScreenReplay() } else { stopScreenReplay() }
     }
+
     private func stopScreenReplay() {
-        screenGeneration &+= 1; screenStarting = false; screenStatus = nil
-        let previous = screenReplay; screenReplay = nil; previous?.stop()
+        screenGeneration &+= 1
+        screenState = .off
+        nextScreenCheck = 0
+        screenRetryDelay = 2
+        let previous = screenReplay
+        screenReplay = nil
+        previous?.stop()
     }
-    func startScreenReplay() {
-        guard screenEnabled, isRunning, screenReplay == nil, !screenStarting else { return }
-        guard screenStorageReady else { screenStatus = "Screen replay unavailable; restart Timefold to retry."; return }
-        screenGeneration &+= 1; let token = screenGeneration; screenStarting = true; screenStatus = "Starting screen replay…"
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            var recorder: ScreenReplay?
+
+    // Called by the audio watchdog. Only an explicit enable may trigger a permission prompt.
+    func checkScreenReplay(now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        guard screenEnabled, isRunning, !sleeping, screenReplay == nil,
+              screenState != .starting, now >= nextScreenCheck else { return }
+        if !canPromptForScreen && !hasScreenAccess() {
+            if screenState != .needsAccess { screenState = .needsAccess }
+            nextScreenCheck = now + 2
+            return
+        }
+        if !screenStorageReady {
             do {
-                let next = try ScreenReplay(minutes: self.minutes, format: self.screenFormat) { [weak self] message in
-                    DispatchQueue.main.async { [weak self] in
+                try ScreenReplay.clearAbandoned()
+                screenStorageReady = true
+            } catch {
+                screenCaptureFailed(error)
+                return
+            }
+        }
+        canPromptForScreen = false
+        nextScreenCheck = .infinity
+        screenGeneration &+= 1
+        let token = screenGeneration
+        if screenState == .off || screenState == .needsAccess { screenState = .starting }
+        Task { @MainActor [weak self] in
+            guard let self, self.screenGeneration == token else { return }
+            do {
+                let next = try ScreenReplay(minutes: self.minutes) { [weak self] error in
+                    DispatchQueue.main.async {
                         guard let self, self.screenGeneration == token else { return }
-                        self.screenCaptureFailed(message)
+                        self.screenCaptureFailed(error)
                     }
                 }
-                recorder = next
                 self.screenReplay = next
-                try await next.start()
-                guard self.screenGeneration == token, self.screenEnabled, self.isRunning else { next.stop(); return }
-                self.screenReplay = next; self.screenStarting = false; self.screenStatus = "Screen replay on"
+                try await self.beginScreenStream(next)
+                guard self.screenGeneration == token else { next.stop(); return }
+                self.screenStartTime = ProcessInfo.processInfo.systemUptime
+                self.screenState = .recording
             } catch {
-                recorder?.stop()
                 guard self.screenGeneration == token else { return }
-                self.screenCaptureFailed("Could not start screen replay: \(error.localizedDescription)")
+                self.screenCaptureFailed(error)
             }
         }
     }
 
-    private func screenCaptureFailed(_ message: String) {
-        screenGeneration &+= 1; screenReplay = nil; screenStarting = false
-        screenStatus = "Screen replay unavailable. " + message
+    private func screenCaptureFailed(_ error: Error) {
+        let failure = error as NSError
+        if failure.domain == SCStreamErrorDomain && failure.code == SCStreamError.Code.userStopped.rawValue {
+            setScreenEnabled(false)
+            return
+        }
+        screenGeneration &+= 1
+        let previous = screenReplay
+        screenReplay = nil
+        previous?.stop()
+        let now = ProcessInfo.processInfo.systemUptime
+        if screenState == .recording && now - screenStartTime > 30 { screenRetryDelay = 2 }
+        if failure.domain == SCStreamErrorDomain && failure.code == SCStreamError.Code.userDeclined.rawValue {
+            screenState = .needsAccess
+        } else {
+            screenState = .unavailable(error.localizedDescription)
+        }
+        nextScreenCheck = now + screenRetryDelay
+        screenRetryDelay = min(30, screenRetryDelay * 2)
     }
 
     func setBufferMode(_ mode: BufferMode) {
@@ -526,7 +579,7 @@ final class ReplayModel: ObservableObject {
             showNotice(isRunning ? "Waiting for audio…" : "Start recording to save audio.")
             return
         }
-        let screen = hasFrozenHistory ? frozenScreen : (screenStarting ? nil : screenReplay)
+        let screen = hasFrozenHistory ? frozenScreen : (screenIsRecording ? screenReplay : nil)
         export(capture, screen: screen, seconds: min(max(1, seconds), minutes * 60), archived: false)
     }
 
@@ -624,9 +677,9 @@ final class ReplayModel: ObservableObject {
     }
 
     #if TIMEFOLD_TESTING
-    func configureScreenSaveTest(capture: CaptureEngine, screen: ScreenReplay?) { self.capture = capture; self.screenReplay = screen; self.isRunning = true; self.availableSeconds = capture.availableSeconds }
+    func configureScreenSaveTest(capture: CaptureEngine, screen: ScreenReplay?) { self.capture = capture; self.screenReplay = screen; self.screenState = screen == nil ? .off : .recording; self.isRunning = true; self.availableSeconds = capture.availableSeconds }
     func archiveHistoryTest() -> Bool { archiveHistory() }
-    func failScreenReplayTest() { screenCaptureFailed("Test screen failure") }
+    func failScreenReplayTest(_ error: Error) { screenCaptureFailed(error) }
     #endif
 
     func setLogin(_ enabled: Bool) {
