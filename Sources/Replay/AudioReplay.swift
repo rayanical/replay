@@ -36,6 +36,7 @@ struct ReplayMenu: View {
     @ObservedObject private var searchShortcut = GlobalShortcut.search
     @AppStorage(SemanticClipSearch.setting) private var semanticSearch = true
     @State private var showSettings = false
+    @State private var hoveredTrack: String?
     private var selectedSeconds: Int { min(model.quickSeconds, model.minutes * 60) }
     @State private var discardPrevious = false
     @State private var discardPaused = false
@@ -171,12 +172,25 @@ struct ReplayMenu: View {
     }
 
     private func track(_ name: String, enabled: Bool, color: Color, ranges: [Range<Double>], set: @escaping (Bool) -> Void) -> some View {
-        HStack(spacing: 8) {
-            Button { set(!enabled) } label: {
-                Text(name).strikethrough(!enabled).font(.caption).foregroundStyle(.secondary)
+        let locked = model.isFreezing && name == "Audio"
+        let preview = hoveredTrack == name && !locked
+        return HStack(spacing: 8) {
+            Button {
+                hoveredTrack = nil
+                set(!enabled)
+            } label: {
+                Text(name)
+                    .strikethrough(!enabled || preview, color: preview ? .secondary.opacity(0.45) : nil)
+                    .font(.caption).foregroundStyle(preview ? .primary : .secondary)
                     .frame(width: 42, height: 18, alignment: .leading).contentShape(Rectangle())
             }.buttonStyle(.plain)
-                .disabled(model.isFreezing && name == "Audio")
+                .disabled(locked)
+                .pointerStyle(locked ? nil : .link)
+                .onHover { inside in
+                    if inside { hoveredTrack = name }
+                    else if hoveredTrack == name { hoveredTrack = nil }
+                }
+                .onDisappear { if hoveredTrack == name { hoveredTrack = nil } }
                 .accessibilityValue(enabled ? "On" : "Off")
                 .help((enabled ? "Disable " : "Enable ") + (name == "Audio" ? "microphone and system audio" : "screen recording"))
             Canvas { context, size in
