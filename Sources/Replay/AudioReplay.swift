@@ -64,7 +64,7 @@ struct ReplayMenu: View {
                 }
                 Spacer()
                 if !showSettings {
-                    Button { model.toggle() } label: { Label(model.isStarting || model.permissionNeeded ? "Cancel" : model.isRunning ? "Pause" : model.error != nil ? "Retry" : model.hasFrozenHistory ? "Resume" : "Start", systemImage: model.isRunning ? "pause.fill" : "play.fill") }.buttonStyle(.plain).disabled(model.isFreezing)
+                    Button { model.toggle() } label: { Label(model.isStarting || model.permissionNeeded ? "Cancel" : model.isRunning ? "Pause" : model.error != nil ? "Retry" : model.hasFrozenHistory ? "Resume" : "Start", systemImage: model.isRunning ? "pause.fill" : "play.fill") }.buttonStyle(.plain).disabled(model.isFreezing || (!model.audioEnabled && !model.screenEnabled))
                     Button { showSettings = true } label: { Image(systemName: "gearshape") }.buttonStyle(.plain).help("Settings")
                 }
             }.padding(.bottom, 18)
@@ -79,8 +79,8 @@ struct ReplayMenu: View {
                     Spacer()
                     Text(timeLabel(model.availableSeconds) + " available").foregroundStyle(.secondary)
                 }
-                track("Audio", color: .blue, ranges: model.timeline.map { [$0.audio] } ?? [])
-                track("Screen", color: .green, ranges: model.timeline?.video ?? [])
+                track("Audio", enabled: model.audioEnabled, color: .blue, ranges: model.screenOnly ? [] : model.timeline.map { [$0.audio] } ?? [], set: model.setAudioEnabled)
+                track("Screen", enabled: model.screenEnabled, color: .green, ranges: model.timeline?.video ?? [], set: model.setScreenEnabled)
                 Text(coverageLabel).font(.callout).lineLimit(1).minimumScaleFactor(0.8)
             }
             HStack(spacing: 7) {
@@ -112,7 +112,7 @@ struct ReplayMenu: View {
             if model.permissionNeeded {
                 Text("Allow microphone access to resume automatically.").font(.caption)
                 Button("Open Microphone Settings") { openPrivacy("Microphone") }
-            } else if !model.isRunning && !model.isStarting && !model.hasFrozenHistory && model.previousSeconds == 0 {
+            } else if model.audioEnabled && !model.isRunning && !model.isStarting && !model.hasFrozenHistory && model.previousSeconds == 0 {
                 Text("Start to capture your microphone and system audio. Allow access when macOS asks.").font(.caption).foregroundStyle(.secondary)
             }
             if model.screenEnabled && model.isRunning && !model.screenIsRecording { screenFeedback }
@@ -157,19 +157,28 @@ struct ReplayMenu: View {
         }
     }
     private var coverageLabel: String {
-        guard model.availableSeconds > 0 else { return "No audio available yet" }
+        if !model.audioEnabled && !model.screenEnabled && !model.hasFrozenHistory { return "Enable Audio or Screen to record" }
+        if model.screenOnly { return model.selectedDuration > 0 ? timeLabel(model.selectedDuration) + " screen only" : "Waiting for screen history…" }
+        guard model.availableSeconds > 0 else { return "No history available yet" }
         return model.timeline?.summary ?? "Checking available history…"
     }
 
     private var saveTitle: String {
+        if model.screenOnly && model.selectedDuration > 0 { return "Save " + coverageLabel }
         guard let timeline = model.timeline else { return "Save last " + timeLabel(selectedSeconds) }
         if timeline.video?.isEmpty == true { return "Save " + timeLabel(model.selectedDuration) + " audio" }
         return "Save " + timeline.summary
     }
 
-    private func track(_ name: String, color: Color, ranges: [Range<Double>]) -> some View {
+    private func track(_ name: String, enabled: Bool, color: Color, ranges: [Range<Double>], set: @escaping (Bool) -> Void) -> some View {
         HStack(spacing: 8) {
-            Text(name).font(.caption).foregroundStyle(.secondary).frame(width: 42, alignment: .leading)
+            Button { set(!enabled) } label: {
+                Text(name).strikethrough(!enabled).font(.caption).foregroundStyle(.secondary)
+                    .frame(width: 42, height: 18, alignment: .leading).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+                .disabled(model.isFreezing && name == "Audio")
+                .accessibilityValue(enabled ? "On" : "Off")
+                .help((enabled ? "Disable " : "Enable ") + (name == "Audio" ? "microphone and system audio" : "screen recording"))
             Canvas { context, size in
                 let bounds = CGRect(origin: .zero, size: size)
                 context.fill(Path(bounds), with: .color(.secondary.opacity(0.15)))

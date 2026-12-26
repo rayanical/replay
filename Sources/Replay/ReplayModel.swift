@@ -31,6 +31,7 @@ final class ReplayModel: ObservableObject {
     @Published var isRunning = false
     @Published var isStarting = false
     @Published var isSaving = false
+    @Published private(set) var audioEnabled = !UserDefaults.standard.bool(forKey: "audioCaptureDisabled")
     @Published private(set) var screenEnabled = UserDefaults.standard.bool(forKey: "screenReplayEnabled")
     enum ScreenState: Equatable {
         case off, starting, recording, needsAccess, unavailable(String)
@@ -55,7 +56,8 @@ final class ReplayModel: ObservableObject {
     @Published var hasFrozenHistory = false
     @Published var isFreezing = false
     private struct History {
-        let engine: CaptureEngine
+        let engine: CaptureEngine?
+        let end: Double?
         let screen: ScreenReplay?
         let seconds: Int
     }
@@ -87,13 +89,28 @@ final class ReplayModel: ObservableObject {
                               available: history.available, requested: min(quickSeconds, minutes * 60),
                               paused: hasFrozenHistory, gaps: history.gaps, video: coverage)
     }
+    var screenOnly: Bool { capture == nil && ((!audioEnabled && isRunning) || hasFrozenHistory) }
     var gapInSelection: Bool { timeline?.gaps.isEmpty == false }
     private var selectedScreen: ScreenReplay? { hasFrozenHistory ? frozenScreen : (screenIsRecording ? screenReplay : nil) }
 
     func refreshTimeline() {
-        guard let engine = capture else { return }
         let screen = selectedScreen
         let token = generation
+        guard let engine = capture else {
+            guard let screen else { return }
+            screen.readCoverage { [weak self] intervals in
+                DispatchQueue.main.async {
+                    guard let self, self.generation == token, self.selectedScreen === screen,
+                          self.capture == nil, let first = intervals.first, let last = intervals.last else { return }
+                    let duration = min(Double(self.minutes * 60), last.upperBound - first.lowerBound)
+                    self.history = CaptureEngine.History(session: screen.sessionID, end: last.upperBound, available: duration, gaps: [])
+                    self.coverage = intervals
+                    self.availableSeconds = Int(duration)
+                    if self.isRunning { self.status = .recording }
+                }
+            }
+            return
+        }
         engine.readHistory { [weak self] audio in
             let publish: ([Range<Double>]) -> Void = { intervals in
                 DispatchQueue.main.async {
@@ -251,6 +268,21 @@ final class ReplayModel: ObservableObject {
 
     private func pause() {
         guard !isFreezing else { return }
+        if screenOnly && isRunning {
+            generation &+= 1
+            watchdog?.invalidate()
+            isRunning = false
+            status = .paused
+            hasFrozenHistory = availableSeconds > 0
+            if hasFrozenHistory {
+                frozenScreen = screenReplay
+                screenReplay = nil
+                frozenScreen?.freeze()
+            }
+            stopScreenReplay()
+            refreshTimeline()
+            return
+        }
         guard isRunning, let engine = capture else {
             if hasFrozenHistory {
                 generation &+= 1
@@ -290,7 +322,7 @@ final class ReplayModel: ObservableObject {
         previous = nil
         if hasFrozenHistory { error = nil }
         history.screen?.stop()
-        controlQueue.async { _ = history.engine.stop() }
+        controlQueue.async { _ = history.engine?.stop() }
     }
 
     func discardFrozen() {
@@ -301,18 +333,22 @@ final class ReplayModel: ObservableObject {
     }
 
     private func archiveHistory() -> Bool {
-        guard hasFrozenHistory, let engine = capture else { return true }
+        guard hasFrozenHistory else { return true }
         guard previous == nil else {
             error = "Save or discard the previous session before resuming."
             return false
         }
-        previous = History(engine: engine, screen: frozenScreen, seconds: availableSeconds)
+        previous = History(engine: capture, end: history?.end, screen: frozenScreen, seconds: availableSeconds)
         capture = nil; frozenScreen = nil; hasFrozenHistory = false
         availableSeconds = 0; history = nil
         return true
     }
 
     private func waitForPermission() {
+        if screenReplay != nil {
+            resumeSilentScreen("Microphone access is required for audio. Screen recording continues.")
+            return
+        }
         isStarting = false; status = .permissionNeeded
         permissionNeeded = true
         permissionTimer?.invalidate()
@@ -334,6 +370,13 @@ final class ReplayModel: ObservableObject {
         generation &+= 1
         let token = generation
         isStarting = true; error = nil
+        if !audioEnabled {
+            isStarting = false
+            guard screenEnabled else { status = .paused; return }
+            guard archiveHistory() else { status = .paused; return }
+            startScreenOnly()
+            return
+        }
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
         case .authorized:
             beginCapture(token: token)
@@ -352,6 +395,7 @@ final class ReplayModel: ObservableObject {
     }
 
     private func beginCapture(token: UInt64, resuming previous: CaptureEngine? = nil) {
+        guard audioEnabled else { isStarting = false; return }
         if previous == nil && !archiveHistory() { isStarting = false; status = .paused; return }
         status = previous == nil ? .starting : .reconnecting
         let requestedMinutes = minutes
@@ -425,6 +469,10 @@ final class ReplayModel: ObservableObject {
     }
 
     private func startFailed(_ reason: String, restoring old: CaptureEngine?) {
+        if screenReplay != nil && capture == nil && !sleeping {
+            resumeSilentScreen("Audio unavailable. Screen recording continues. " + reason)
+            return
+        }
         isStarting = false; isFreezing = false
         hasFrozenHistory = old != nil
         status = .stopped
@@ -501,11 +549,81 @@ final class ReplayModel: ObservableObject {
         }
     }
 
+    private func resumeSilentScreen(_ message: String) {
+        isStarting = false
+        audioEnabled = false
+        UserDefaults.standard.set(true, forKey: "audioCaptureDisabled")
+        startScreenOnly()
+        showNotice(message)
+    }
+
+    private func startScreenOnly() {
+        isRunning = true
+        status = .starting
+        compatibilityTiming = false
+        UserDefaults.standard.set(true, forKey: "startedBefore")
+        checkScreenReplay()
+        refreshTimeline()
+        watchdog?.invalidate()
+        watchdog = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] timer in
+            guard let self, self.screenOnly, self.isRunning else { timer.invalidate(); return }
+            self.checkScreenReplay()
+            self.refreshTimeline()
+        }
+    }
+
+    func setAudioEnabled(_ enabled: Bool) {
+        guard enabled != audioEnabled, !isFreezing else { return }
+        audioEnabled = enabled
+        UserDefaults.standard.set(!enabled, forKey: "audioCaptureDisabled")
+        if enabled {
+            if isRunning && capture == nil {
+                watchdog?.invalidate()
+                isRunning = false
+                availableSeconds = 0
+                history = nil
+                start()
+            }
+            return
+        }
+        permissionTimer?.invalidate()
+        let waiting = permissionNeeded
+        permissionNeeded = false
+        if isStarting || waiting {
+            pause()
+            if screenEnabled && !sleeping { start() }
+            return
+        }
+        guard isRunning, let engine = capture else {
+            generation &+= 1
+            status = .paused
+            return
+        }
+        guard screenEnabled, previous == nil || availableSeconds == 0 else {
+            pause()
+            if screenEnabled { showNotice("Save or discard the previous session to resume screen capture.") }
+            return
+        }
+        generation &+= 1
+        watchdog?.invalidate()
+        capture = nil
+        if availableSeconds > 0 {
+            previous = History(engine: engine, end: nil, screen: nil, seconds: availableSeconds)
+        }
+        let preserve = previous?.engine === engine
+        controlQueue.async { _ = engine.stop(preserveBuffer: preserve) }
+        availableSeconds = 0
+        history = nil
+        startScreenOnly()
+    }
+
     func setScreenEnabled(_ enabled: Bool) {
         screenEnabled = enabled
         UserDefaults.standard.set(enabled, forKey: "screenReplayEnabled")
         canPromptForScreen = enabled
-        if enabled { checkScreenReplay() } else { stopScreenReplay() }
+        if enabled { checkScreenReplay() }
+        else if screenOnly && isRunning { pause() }
+        else { stopScreenReplay() }
     }
 
     private func stopScreenReplay() {
@@ -576,6 +694,11 @@ final class ReplayModel: ObservableObject {
         screenReplay = nil
         coverage = []
         previous?.stop()
+        if screenOnly && isRunning {
+            status = .reconnecting
+            availableSeconds = 0
+            history = nil
+        }
         let now = ProcessInfo.processInfo.systemUptime
         if screenState == .recording && now - screenStartTime > 30 { screenRetryDelay = 2 }
         if failure.domain == SCStreamErrorDomain && failure.code == SCStreamError.Code.userDeclined.rawValue {
@@ -611,6 +734,15 @@ final class ReplayModel: ObservableObject {
 
     func save(seconds: Int) {
         guard !isSaving else { return }
+        if screenOnly {
+            guard canSave, let screen = selectedScreen, let history else {
+                showNotice("Waiting for screen history…")
+                return
+            }
+            let end = hasFrozenHistory ? history.end : max(history.end, CMClockGetTime(CMClockGetHostTimeClock()).seconds)
+            saveScreen(screen, end: end, seconds: min(seconds, availableSeconds, minutes * 60), archived: false)
+            return
+        }
         guard canSave, let capture else {
             showNotice(isRunning ? "Waiting for audio…" : "Start recording to save audio.")
             return
@@ -621,7 +753,11 @@ final class ReplayModel: ObservableObject {
 
     func savePrevious() {
         guard let previous, !isSaving else { return }
-        export(previous.engine, screen: previous.screen, seconds: 3600, archived: true)
+        if let engine = previous.engine {
+            export(engine, screen: previous.screen, seconds: 3600, archived: true)
+        } else if let screen = previous.screen, let end = previous.end {
+            saveScreen(screen, end: end, seconds: previous.seconds, archived: true)
+        }
     }
 
     private var noticeID = UUID()
@@ -641,6 +777,46 @@ final class ReplayModel: ObservableObject {
         showNotice(message + (isRunning ? " New recordings replace older history." : ""))
     }
 
+    private func saveScreen(_ screen: ScreenReplay, end: Double, seconds: Int, archived: Bool) {
+        do { try FileManager.default.createDirectory(at: clipsDirectory, withIntermediateDirectories: true) }
+        catch { saveFailure(error.localizedDescription); return }
+        if let free = remainingSpace(clipsDirectory), free < Int64(seconds * ScreenReplay.bitRate / 8) {
+            saveFailure("Not enough disk space for video.")
+            return
+        }
+        let output = clipURL(extension: "mov")
+        saveNotice = nil
+        isSaving = true
+        saveFailed = false
+        justSaved = false
+        saveStarted = Date()
+        saveProgress = 1
+        screen.snapshot(audioEnd: end, duration: Double(seconds)) { result in
+            Task { @MainActor in
+                defer { self.isSaving = false }
+                do {
+                    let snapshot = try result.get()
+                    try await ScreenReplay.export(snapshot, audio: nil, destination: output)
+                    self.lastSaved = output
+                    self.latestSummary = timeLabel(Int(snapshot.captionDuration.rounded())) + " screen only"
+                    ClipLibrary.shared.refresh()
+                    if archived && self.previous?.screen === screen { self.discardPrevious() }
+                    self.showNotice("Saved " + self.latestSummary)
+                    self.justSaved = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+                        if self?.lastSaved == output { self?.justSaved = false }
+                    }
+                } catch { self.saveFailure("Could not save screen. " + error.localizedDescription) }
+            }
+        }
+    }
+
+    private func clipURL(extension suffix: String) -> URL {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd_HH-mm-ss"
+        return clipsDirectory.appendingPathComponent("Timefold \(formatter.string(from: Date()))-\(UUID().uuidString.prefix(6))." + suffix)
+    }
+
     private func export(_ engine: CaptureEngine, screen: ScreenReplay?, seconds: Int, archived: Bool) {
         saveFailed = false
         do { try FileManager.default.createDirectory(at: clipsDirectory, withIntermediateDirectories: true) }
@@ -651,8 +827,7 @@ final class ReplayModel: ObservableObject {
             saveFailure("Not enough disk space for audio.")
             return
         }
-        let formatter = DateFormatter(); formatter.dateFormat = "yyyy-MM-dd_HH-mm-ss"
-        let output = clipsDirectory.appendingPathComponent("Timefold \(formatter.string(from: Date()))-\(UUID().uuidString.prefix(6)).m4a")
+        let output = clipURL(extension: "m4a")
         currentSave = output
         isSaving = true; saveProgress = 0; saveStarted = Date(); saveNotice = nil; justSaved = false
         let expectedScreen = screen != nil || (!archived && screenEnabled)

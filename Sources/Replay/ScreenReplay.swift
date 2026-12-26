@@ -6,6 +6,7 @@ import CoreMedia
 
 /// A video-only, disk-backed rolling buffer. The audio recorder remains separate.
 final class ScreenReplay: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
+    let sessionID = UUID()
     static let bitRate = 1_500_000
     fileprivate struct Segment { let url: URL; let start: Double; let end: Double }
     struct Snapshot {
@@ -237,14 +238,13 @@ final class ScreenReplay: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
             }
         }
     }
-    static func export(_ snapshot: Snapshot, audio: URL, destination: URL) async throws {
+    static func export(_ snapshot: Snapshot, audio: URL?, destination: URL) async throws {
         defer { try? FileManager.default.removeItem(at: snapshot.directory) }
         let start = max(snapshot.audioStart, snapshot.segments.first!.start)
         let end = min(snapshot.audioEnd, snapshot.segments.last!.end)
         guard end - start > 0.1 else { throw ReplayError.message("Screen history is too short to save.") }
         let composition = AVMutableComposition()
-        guard let video = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid),
-              let audioTrack = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else { throw ReplayError.message("Could not prepare screen clip.") }
+        guard let video = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else { throw ReplayError.message("Could not prepare screen clip.") }
         for segment in snapshot.segments {
             let from = max(start, segment.start), to = min(end, segment.end)
             guard to > from else { continue }
@@ -255,9 +255,14 @@ final class ScreenReplay: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
             guard length > 0 else { continue }
             try video.insertTimeRange(CMTimeRange(start: CMTime(seconds: offset, preferredTimescale: 48000), duration: CMTime(seconds: length, preferredTimescale: 48000)), of: track, at: CMTime(seconds: from - start, preferredTimescale: 48000))
         }
-        let asset = AVURLAsset(url: audio)
-        guard let track = try await asset.loadTracks(withMediaType: .audio).first else { throw ReplayError.message("Saved clip has no audio track.") }
-        try audioTrack.insertTimeRange(CMTimeRange(start: CMTime(seconds: start - snapshot.audioStart, preferredTimescale: 48000), duration: CMTime(seconds: end - start, preferredTimescale: 48000)), of: track, at: .zero)
+        if let audio {
+            guard let audioTrack = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else {
+                throw ReplayError.message("Could not prepare the audio track.")
+            }
+            let asset = AVURLAsset(url: audio)
+            guard let track = try await asset.loadTracks(withMediaType: .audio).first else { throw ReplayError.message("Saved clip has no audio track.") }
+            try audioTrack.insertTimeRange(CMTimeRange(start: CMTime(seconds: start - snapshot.audioStart, preferredTimescale: 48000), duration: CMTime(seconds: end - start, preferredTimescale: 48000)), of: track, at: .zero)
+        }
         guard !FileManager.default.fileExists(atPath: destination.path), let exporter = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetPassthrough) else { throw ReplayError.message("Could not prepare screen clip export.") }
         let temp = snapshot.directory.appendingPathComponent("clip.mov")
         try await exporter.export(to: temp, as: .mov)

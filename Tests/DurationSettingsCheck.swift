@@ -3,7 +3,9 @@ import ScreenCaptureKit
 @main struct DurationSettingsCheck {
  @MainActor static func main() async throws {
     UserDefaults.standard.removeObject(forKey: "bufferMode")
+    UserDefaults.standard.removeObject(forKey: "audioCaptureDisabled")
     let model = ReplayModel.shared
+    precondition(model.audioEnabled)
     precondition(model.bufferMode == .aac)
     model.setBufferMode(.flac)
     precondition(ReplayModel().bufferMode == .flac)
@@ -66,6 +68,20 @@ import ScreenCaptureKit
     pending?.resume()
     try await Task.sleep(for: .milliseconds(30))
     precondition(model.screenState == .off && !model.screenEnabled && model.isRunning)
+    model.isRunning = false
+    model.setAudioEnabled(false)
+    model.start()
+    precondition(!model.isRunning && !model.isStarting && !model.permissionNeeded)
+    model.setScreenEnabled(true)
+    model.beginScreenStream = { _ in attempts += 1 }
+    model.start()
+    try await waitUntil { model.screenIsRecording }
+    precondition(model.screenOnly && !model.permissionNeeded && !ReplayModel().audioEnabled)
+    model.failScreenReplayTest(NSError(domain: SCStreamErrorDomain, code: SCStreamError.Code.userStopped.rawValue))
+    precondition(!model.isRunning && !model.screenEnabled && !model.audioEnabled)
+    model.setAudioEnabled(true)
+    precondition(!model.isRunning && ReplayModel().audioEnabled)
+    print("Both disabled prevents startup, screen-only skips audio, Stop Sharing pauses, and toggles respect pause")
     print("Screen recovery follows permission and availability, honors Stop Sharing and cancels pending starts")
  }
 

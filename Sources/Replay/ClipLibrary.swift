@@ -9,6 +9,7 @@ struct SavedClip: Identifiable, Equatable {
     let bytes: Int64
     let duration: TimeInterval
     var displayTitle: String? = nil
+    var screenOnly: Bool { url.pathExtension == "mov" }
     var id: URL { url }
     var title: String { displayTitle ?? url.deletingPathExtension().lastPathComponent }
 }
@@ -49,7 +50,7 @@ final class ClipLibrary: NSObject, ObservableObject, AVAudioPlayerDelegate, NSWi
     private var playbackTimer: Timer?
     private var window: NSWindow?
     private var refreshGeneration = 0
-    private let refreshQueue = DispatchQueue(label: "timefold.library.refresh", qos: .utility)
+    private var refreshTask: Task<Void, Never>?
     private struct FileStamp: Equatable {
         let size: Int64
         let modified: Date
@@ -71,7 +72,6 @@ final class ClipLibrary: NSObject, ObservableObject, AVAudioPlayerDelegate, NSWi
         let document: TranscriptDocument?
         let trigrams: Set<UInt32>?
     }
-    // Accessed only on refreshQueue.
     private var refreshCache: [URL: CachedClip] = [:]
     private var directory: URL { ReplayModel.shared.clipsDirectory }
 
@@ -98,20 +98,27 @@ final class ClipLibrary: NSObject, ObservableObject, AVAudioPlayerDelegate, NSWi
     }
     func refresh() {
         refreshGeneration += 1; let generation = refreshGeneration; let directory = directory
-        refreshQueue.async { [weak self] in
-            guard let self else { return }
+        refreshTask?.cancel()
+        let cache = refreshCache
+        refreshTask = Task.detached(priority: .utility) { [weak self] in
             // Enumeration can resolve a symlink in the parent directory. Keep the same URL identity as the exporter.
             let entries = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [], options: [.skipsHiddenFiles])) ?? []
             let urls = entries.map { directory.appendingPathComponent($0.lastPathComponent, isDirectory: false) }
             var nextCache: [URL: CachedClip] = [:]
-            for url in urls where url.pathExtension.lowercased() == "m4a" {
+            for url in urls where url.pathExtension.lowercased() == "m4a" ||
+                (url.pathExtension == "mov" && url.deletingPathExtension().pathExtension.lowercased() != "m4a") {
                 guard let audio = FileStamp.read(url) else { continue }
                 let transcript = FileStamp.read(TranscriptFiles.url(for: url))
                 let title = FileStamp.read(ClipTitles.url(for: url))
-                let previous = self.refreshCache[url]
+                if Task.isCancelled { return }
+                let previous = cache[url]
                 let base: SavedClip
                 if let previous, previous.audio == audio {
                     base = previous.clip
+                } else if url.pathExtension == "mov" {
+                    guard let duration = try? await AVURLAsset(url: url).load(.duration).seconds,
+                          duration.isFinite, duration > 0 else { continue }
+                    base = SavedClip(url: url, date: audio.modified, bytes: audio.size, duration: duration)
                 } else {
                     guard let file = try? AVAudioFile(forReading: url), file.processingFormat.sampleRate > 0 else { continue }
                     base = SavedClip(url: url, date: audio.modified, bytes: audio.size, duration: Double(file.length) / file.processingFormat.sampleRate)
@@ -136,12 +143,12 @@ final class ClipLibrary: NSObject, ObservableObject, AVAudioPlayerDelegate, NSWi
                 }
                 nextCache[url] = CachedClip(audio: audio, transcript: transcript, title: title, clip: clip, document: document, trigrams: trigrams)
             }
-            self.refreshCache = nextCache
             let result = urls.compactMap { nextCache[$0]?.clip }.sorted { $0.date > $1.date }
             let transcripts = nextCache.compactMapValues(\.document)
             let index = nextCache.compactMapValues(\.trigrams)
-            DispatchQueue.main.async { [weak self] in
+            await MainActor.run { [weak self, nextCache] in
                 guard let self, self.refreshGeneration == generation else { return }
+                self.refreshCache = nextCache
                 self.clips = result
                 self.exactSearchIndex = index
                 self.transcriptIndex = transcripts
@@ -161,6 +168,7 @@ final class ClipLibrary: NSObject, ObservableObject, AVAudioPlayerDelegate, NSWi
         return next
     }
     func togglePlayback(_ clip: SavedClip) {
+        if clip.screenOnly { NSWorkspace.shared.open(clip.url); return }
         do {
             let current = try loadPlayer(clip)
             if case .playback = clipErrors[clip.url]?.retry { clipErrors[clip.url] = nil }
@@ -337,9 +345,10 @@ final class ClipLibrary: NSObject, ObservableObject, AVAudioPlayerDelegate, NSWi
     func reveal(_ clip: SavedClip) { NSWorkspace.shared.activateFileViewerSelecting([clip.url]) }
     func rename(_ clip: SavedClip, to requested: String) {
         var name = requested.trimmingCharacters(in: .whitespacesAndNewlines)
-        if name.lowercased().hasSuffix(".m4a") { name.removeLast(4) }
+        if name.lowercased().hasSuffix("." + clip.url.pathExtension) { name.removeLast(4) }
+        if clip.screenOnly && name.lowercased().hasSuffix(".m4a") { error = "Choose a name without .m4a."; return }
         guard !name.isEmpty, name != ".", name != "..", !name.contains("/"), !name.contains(":"), !name.hasPrefix("."), name.rangeOfCharacter(from: .controlCharacters) == nil else { error = "Choose a valid clip name."; return }
-        let destination = clip.url.deletingLastPathComponent().appendingPathComponent(name).appendingPathExtension("m4a")
+        let destination = clip.url.deletingLastPathComponent().appendingPathComponent(name).appendingPathExtension(clip.url.pathExtension)
         guard destination != clip.url else { return }
         do {
             guard !screenExports.contains(clip.url), !transcribing.contains(clip.url), !stereoExports.contains(clip.url) else { throw ReplayError.message("Wait for this clip to finish processing.") }

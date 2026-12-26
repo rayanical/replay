@@ -35,7 +35,7 @@ All Swift filenames below resolve under [Sources/Replay](Sources/Replay/) unless
 - Keep screen recording optional and HEVC-only for new recordings. Preserve playback of older H.264 clips. Default history is 15 minutes, adjustable from 1 to 60 minutes. Quick save defaults to two minutes with Control–Option–R. Search defaults to Control–Shift–Space.
 - Audio remains usable if video, captions, naming, or transcription fail. Keep failed background work local to its clip. Respect explicit pause, screen disable, and macOS Stop Sharing. Automatic recovery must never override them.
 - Pausing freezes history. Resuming can retain one previous session. Protect it until successful save or confirmed discard. Quitting clears unsaved history. Do not imply recovery after a crash.
-- Keep local processing and the existing file layout. The primary M4A lives in `~/Music/Timefold Clips`. Resolve associated files through the existing helpers. Preserve titles, transcripts, video, timing metadata, and captions through rename and Trash. Protect user-edited titles from late model results.
+- Keep local processing and the existing file layout. Audio clips use a primary M4A in `~/Music/Timefold Clips`. The Audio and Screen labels toggle capture independently. Screen-only saves are standalone silent MOVs. Keep these distinct from `.m4a.mov` companions and skip transcription and stereo export for silent clips. Resolve associated files through the existing helpers. Preserve titles, transcripts, video, timing metadata, and captions through rename and Trash. Protect user-edited titles from late model results.
 
 ## Phase 1 — Make recording and saves trustworthy (complete)
 

@@ -36,7 +36,11 @@ import Darwin
    var sample: CMSampleBuffer?; CMSampleBufferCreateReadyWithImageBuffer(allocator:kCFAllocatorDefault,imageBuffer:pixel,formatDescription:desc!,sampleTiming:&time,sampleBufferOut:&sample)
    screen.feedTest(sample!); try await Task.sleep(nanoseconds: 60_000_000)
   }
-  let model = ReplayModel.shared; model.automaticallyTranscribe = false; model.configureScreenSaveTest(capture: audio, screen: screen)
+  let model = ReplayModel.shared
+  model.automaticallyTranscribe = false
+  model.setAudioEnabled(true)
+  model.setScreenEnabled(true)
+  model.configureScreenSaveTest(capture: audio, screen: screen)
   model.quickSeconds = long ? 120 : 2
   for _ in 0..<100 where model.timeline == nil { try await Task.sleep(for: .milliseconds(10)) }
   if long {
@@ -79,6 +83,25 @@ import Darwin
      precondition(ClipLibrary.shared.clips.contains { $0.url == saved }, "Latest clip and library must use the same URL")
      let frame = try await AVAssetImageGenerator(asset: asset).image(at: CMTime(seconds: 2, preferredTimescale: 600))
      precondition(frame.image.width == 320)
+     model.setAudioEnabled(false)
+     defer { model.setAudioEnabled(true); model.setScreenEnabled(false) }
+     for _ in 0..<100 where !model.canSave { try await Task.sleep(for: .milliseconds(20)) }
+     precondition(!ReplayModel().audioEnabled && model.screenOnly && model.screenIsRecording && model.previousSeconds > 0)
+     model.save(seconds: 30)
+     for _ in 0..<500 where model.isSaving { try await Task.sleep(for: .milliseconds(20)) }
+     guard let silent = model.lastSaved, silent.pathExtension == "mov", !silent.lastPathComponent.hasSuffix(".m4a.mov") else {
+       fatalError(model.saveNotice ?? "No silent clip")
+     }
+     let movie = AVURLAsset(url: silent)
+     guard try await movie.loadTracks(withMediaType: .audio).isEmpty,
+           try await movie.loadTracks(withMediaType: .video).count == 1,
+           abs(try await movie.load(.duration).seconds - 30) < 0.05 else { fatalError("Invalid silent movie") }
+     for _ in 0..<100 where !ClipLibrary.shared.clips.contains(where: { $0.url == silent }) { try await Task.sleep(for: .milliseconds(20)) }
+     precondition(ClipLibrary.shared.clips.count == 2 && ClipLibrary.shared.clips.contains { $0.url == silent })
+     model.setScreenEnabled(false)
+     precondition(!model.isRunning && model.hasFrozenHistory && !model.screenEnabled && !model.audioEnabled)
+     model.discardPrevious()
+     print("Screen only: 30 seconds, one video track, zero audio tracks, standalone library entry, both off pauses")
      print("Reconnect: 120 s audio, \(duration) s video at \(timing.audioOffset) s, one save, low space handled")
      return
     }

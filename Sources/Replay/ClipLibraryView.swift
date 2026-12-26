@@ -129,7 +129,7 @@ struct ClipLibraryView: View {
     }
     private func details(_ clip: SavedClip) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Image(systemName: "waveform.circle.fill").font(.system(size: 38)).foregroundStyle(Color.accentColor)
+            Image(systemName: clip.screenOnly ? "play.rectangle" : "waveform.circle.fill").font(.system(size: 38)).foregroundStyle(Color.accentColor)
             Text(clip.title).font(.headline).lineLimit(2).textSelection(.enabled)
             if let error = library.clipErrors[clip.url] {
                 Text(error.message).font(.caption).foregroundStyle(.secondary)
@@ -147,41 +147,11 @@ struct ClipLibraryView: View {
             }
             if library.stereoExports.contains(clip.url) { Text("Saving stereo copy…").font(.caption).foregroundStyle(.secondary) }
             Text(ByteCountFormatter.string(fromByteCount: clip.bytes, countStyle: .file)).font(.caption).foregroundStyle(.secondary)
-            VStack(spacing: 3) {
-                Slider(value: Binding(
-                    get: { max(0, min(clip.duration, isScrubbing ? scrubPosition : (library.loaded == clip.url ? library.playbackPosition : 0))) },
-                    set: { value in if isScrubbing { scrubPosition = value } else { library.seek(clip, to: value) } }
-                ), in: 0...max(0.01, clip.duration), onEditingChanged: { editing in
-                    if editing { scrubPosition = library.loaded == clip.url ? library.playbackPosition : 0; isScrubbing = true }
-                    else { let value = scrubPosition; isScrubbing = false; library.seek(clip, to: value) }
-                }).disabled(clip.duration <= 0).accessibilityLabel("Playback position")
-                HStack {
-                    Text(clipTime(isScrubbing ? scrubPosition : (library.loaded == clip.url ? library.playbackPosition : 0)))
-                    Spacer(); Text(clipTime(clip.duration))
-                }.font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            if clip.screenOnly {
+                Button { library.togglePlayback(clip) } label: { Label("Open silent screen clip", systemImage: "play.rectangle") }
+            } else {
+                audioActions(clip)
             }
-            Divider()
-            if !hits(clip).isEmpty {
-                Text("Matches").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                ForEach(Array(hits(clip).prefix(20))) { hit in
-                    Button { library.seek(clip, to: hit.start); library.showTranscript(clip); showingTranscript = true } label: { VStack(alignment: .leading, spacing: 2) { Text(clipTime(hit.start)).font(.caption.monospacedDigit()).foregroundStyle(Color.accentColor); Text(hit.text).font(.caption).lineLimit(3) } }.buttonStyle(.plain)
-                }
-                Divider()
-            }
-            Button { library.togglePlayback(clip) } label: { Label(library.playing == clip.url ? "Pause" : "Play clip", systemImage: library.playing == clip.url ? "pause.fill" : "play.fill") }
-            Button { library.showTranscript(clip); showingTranscript = true } label: { Label("Transcript…", systemImage: "text.bubble") }
-            if library.screenExports.contains(clip.url) { Label("Saving screen clip…", systemImage: "hourglass").font(.caption).foregroundStyle(.secondary) }
-            else if library.hasVideo(clip) {
-                let preparing = library.transcribing.contains(clip.url) || library.transcriptionQueue.contains(clip.url)
-                Button { library.openVideo(clip) } label: { Label("Open screen clip", systemImage: "play.rectangle") }.disabled(preparing)
-                if preparing { Text("Preparing captions…").font(.caption).foregroundStyle(.secondary) }
-                else if CaptionFiles.readTiming(for: clip.url) == nil { Text("Captions aren’t available for this older screen clip.").font(.caption).foregroundStyle(.secondary) }
-                else if library.transcriptIndex[clip.url] == nil { Text("Transcribe this clip to add captions.").font(.caption).foregroundStyle(.secondary) }
-            }
-            Menu {
-                Button("Standard · 192 kbps") { library.makeStereoCopy(clip) }
-                Button("Compact · 96 kbps") { library.makeStereoCopy(clip, quality: .compact) }
-            } label: { Label("Make stereo copy", systemImage: "speaker.wave.2") }.disabled(library.stereoExports.contains(clip.url))
             Button {
                 renamingFiles = false
                 renameText = clip.displayTitle ?? (ClipTitles.hasDefaultFilename(clip.url) ? "" : clip.title)
@@ -198,5 +168,43 @@ struct ClipLibraryView: View {
             Spacer()
             Button(role: .destructive) { deleting = clip } label: { Label("Move to Trash…", systemImage: "trash") }.disabled(library.transcribing.contains(clip.url) || library.stereoExports.contains(clip.url) || library.screenExports.contains(clip.url))
         }.buttonStyle(.plain).padding(20)
+    }
+
+    @ViewBuilder private func audioActions(_ clip: SavedClip) -> some View {
+        VStack(spacing: 3) {
+            Slider(value: Binding(
+                get: { max(0, min(clip.duration, isScrubbing ? scrubPosition : (library.loaded == clip.url ? library.playbackPosition : 0))) },
+                set: { value in if isScrubbing { scrubPosition = value } else { library.seek(clip, to: value) } }
+            ), in: 0...max(0.01, clip.duration), onEditingChanged: { editing in
+                if editing { scrubPosition = library.loaded == clip.url ? library.playbackPosition : 0; isScrubbing = true }
+                else { let value = scrubPosition; isScrubbing = false; library.seek(clip, to: value) }
+            }).disabled(clip.duration <= 0).accessibilityLabel("Playback position")
+            HStack {
+                Text(clipTime(isScrubbing ? scrubPosition : (library.loaded == clip.url ? library.playbackPosition : 0)))
+                Spacer(); Text(clipTime(clip.duration))
+            }.font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+        }
+        Divider()
+        if !hits(clip).isEmpty {
+            Text("Matches").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            ForEach(Array(hits(clip).prefix(20))) { hit in
+                Button { library.seek(clip, to: hit.start); library.showTranscript(clip); showingTranscript = true } label: { VStack(alignment: .leading, spacing: 2) { Text(clipTime(hit.start)).font(.caption.monospacedDigit()).foregroundStyle(Color.accentColor); Text(hit.text).font(.caption).lineLimit(3) } }.buttonStyle(.plain)
+            }
+            Divider()
+        }
+        Button { library.togglePlayback(clip) } label: { Label(library.playing == clip.url ? "Pause" : "Play clip", systemImage: library.playing == clip.url ? "pause.fill" : "play.fill") }
+        Button { library.showTranscript(clip); showingTranscript = true } label: { Label("Transcript…", systemImage: "text.bubble") }
+        if library.screenExports.contains(clip.url) { Label("Saving screen clip…", systemImage: "hourglass").font(.caption).foregroundStyle(.secondary) }
+        else if library.hasVideo(clip) {
+            let preparing = library.transcribing.contains(clip.url) || library.transcriptionQueue.contains(clip.url)
+            Button { library.openVideo(clip) } label: { Label("Open screen clip", systemImage: "play.rectangle") }.disabled(preparing)
+            if preparing { Text("Preparing captions…").font(.caption).foregroundStyle(.secondary) }
+            else if CaptionFiles.readTiming(for: clip.url) == nil { Text("Captions aren’t available for this older screen clip.").font(.caption).foregroundStyle(.secondary) }
+            else if library.transcriptIndex[clip.url] == nil { Text("Transcribe this clip to add captions.").font(.caption).foregroundStyle(.secondary) }
+        }
+        Menu {
+            Button("Standard · 192 kbps") { library.makeStereoCopy(clip) }
+            Button("Compact · 96 kbps") { library.makeStereoCopy(clip, quality: .compact) }
+        } label: { Label("Make stereo copy", systemImage: "speaker.wave.2") }.disabled(library.stereoExports.contains(clip.url))
     }
 }
