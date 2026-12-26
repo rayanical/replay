@@ -2,7 +2,7 @@
 
 Implementation brief · 26 December 2026 · baseline `aa76b81` · macOS 15+ · Swift, SwiftUI, AppKit
 
-**Start with Phase 1.** The first milestone is a menu that tells users exactly what they can recover before they press Save. The second is a library where they can verify the result immediately. Finish and verify each milestone separately.
+**Phase 1 is complete. Start with Phase 2.** The menu previews recoverable history and opens the latest save. The next milestone is synchronized review in the library.
 
 The end-to-end test is a conversation about a release date. Save the last two minutes after screen capture reconnects. Search for “rollout”, jump to the sentence at 1:14, and save a 30-second copy. The original must remain playable. The copy must accurately describe which parts have video.
 
@@ -12,7 +12,7 @@ This document supersedes the delivery order in [the November roadmap](ROADMAP.md
 
 1. Read the repo instructions and check `git status --short` and `git log -1 --oneline`. Preserve unrelated changes. Compare newer commits with this baseline.
 2. Run the [verification workflow](#verification-and-delivery) on the baseline. Reproduce the target scenario with synthetic data. Capture the current native UI at its actual size.
-3. Write a failing check for the first missing behavior. For Phase 1, use 120 seconds of audio and only 42 seconds of screen history.
+3. Write a failing check for the first missing behavior. For Phase 2, reuse the Phase 1 reconnect fixture and verify playback across the 1:18 boundary.
 4. Implement the smallest working path from capture through save and playback. Keep capture running during export. Verify the saved files independently of UI success messages.
 5. Review the rendered result and failure states. Commit each verified phase separately. Record measurements, unresolved risks, and the next step. Keep temporary renders, logs, and recordings out of Git.
 
@@ -37,7 +37,9 @@ All Swift filenames below resolve under [Sources/Replay](Sources/Replay/) unless
 - Pausing freezes history. Resuming can retain one previous session. Protect it until successful save or confirmed discard. Quitting clears unsaved history. Do not imply recovery after a crash.
 - Keep local processing and the existing file layout. The primary M4A lives in `~/Music/Timefold Clips`. Resolve associated files through the existing helpers. Preserve titles, transcripts, video, timing metadata, and captions through rename and Trash. Protect user-edited titles from late model results.
 
-## Phase 1 — Make recording and saves trustworthy
+## Phase 1 — Make recording and saves trustworthy (complete)
+
+Completed in `7bff64e`. The release build and full automated suite passed. Synthetic exports verified 120 seconds of audio with 42 seconds of video starting at 1:18, full coverage for the final 30 seconds, and playable audio after video failure. Live device changes, sleep/wake, and permission revocation still need a controlled Mac session. The installed app was unchanged.
 
 **User outcome** — Before pressing Save, I know what will be in my clip. Afterward I can open it without hunting through the library.
 
