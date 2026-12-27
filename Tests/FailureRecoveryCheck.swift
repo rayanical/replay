@@ -12,7 +12,7 @@ import Dispatch
         engine.injectTest(system: [Float](repeating: 0, count: 262_145), microphone: samples)
         precondition(failure != nil, "Overflow must be reported")
         _ = engine.stop(preserveBuffer: true)
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("timefold-frozen-\(UUID()).m4a")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("replay-frozen-\(UUID()).m4a")
         defer { try? FileManager.default.removeItem(at: url); _ = engine.stop() }
         let done = DispatchSemaphore(value: 0)
         var result: Result<Void, Error>?

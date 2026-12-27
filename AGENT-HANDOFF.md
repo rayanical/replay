@@ -1,4 +1,4 @@
-# Build the next version of Timefold
+# Build the next version of Replay
 
 Implementation brief · 26 December 2026 · baseline `aa76b81` · macOS 15+ · Swift, SwiftUI, AppKit
 
@@ -35,7 +35,7 @@ All Swift filenames below resolve under [Sources/Replay](Sources/Replay/) unless
 - Keep screen recording optional and HEVC-only for new recordings. Preserve playback of older H.264 clips. Default history is 15 minutes, adjustable from 1 to 60 minutes. Quick save defaults to two minutes with Control–Option–R. Search defaults to Control–Shift–Space.
 - Audio remains usable if video, captions, naming, or transcription fail. Keep failed background work local to its clip. Respect explicit pause, screen disable, and macOS Stop Sharing. Automatic recovery must never override them.
 - Pausing freezes history. Resuming can retain one previous session. Protect it until successful save or confirmed discard. Quitting clears unsaved history. Do not imply recovery after a crash.
-- Keep local processing and the existing file layout. Audio clips use a primary M4A in `~/Music/Timefold Clips`. The Audio and Screen labels toggle capture independently. Screen-only saves are standalone silent MOVs. Keep these distinct from `.m4a.mov` companions and skip transcription and stereo export for silent clips. Resolve associated files through the existing helpers. Preserve titles, transcripts, video, timing metadata, and captions through rename and Trash. Protect user-edited titles from late model results.
+- Keep local processing and the existing file layout. Audio clips use a primary M4A in `~/Music/Replay Clips`. The Audio and Screen labels toggle capture independently. Screen-only saves are standalone silent MOVs. Keep these distinct from `.m4a.mov` companions and skip transcription and stereo export for silent clips. Resolve associated files through the existing helpers. Preserve titles, transcripts, video, timing metadata, and captions through rename and Trash. Protect user-edited titles from late model results.
 
 ## Phase 1 — Make recording and saves trustworthy (complete)
 
@@ -116,7 +116,7 @@ newVideoOffset = videoStart - start    # only when videoDuration > 0
 
 ## Phase 5 — Reduce background cost and protect privacy
 
-**User outcome** — I can leave Timefold running and understand what it captures, how long it stays, and what consumes disk space.
+**User outcome** — I can leave Replay running and understand what it captures, how long it stays, and what consumes disk space.
 
 - Measure idle desktop, typing, scrolling, screen sharing, and high-motion video separately. Count delivered frames, encoded frames, duplicates, bytes written, and missed transitions. ScreenCaptureKit may already avoid unchanged frames. Test that before adding a change detector.
 - Compare the current encoder with lower idle cadence and adaptive bitrate, one change at a time. Preserve the first changed frame, cursor movement, static-screen duration, and sync across rotation. Keep HEVC and current resolution as the baseline. Drop experiments whose savings fall inside run-to-run noise.
@@ -140,7 +140,7 @@ newVideoOffset = videoStart - start    # only when videoDuration > 0
 
 ### Interaction references and prototype findings
 
-| Reference | Apply to Timefold |
+| Reference | Apply to Replay |
 | --- | --- |
 | [Raycast Clipboard History](https://www.raycast.com/core-features/clipboard-history) | Use a keyboard-first retrieval surface. Keep previous content searchable and actions close to the result. |
 | [Apple Screenshot](https://support.apple.com/en-ie/guide/mac-help/mh26782/27/mac/27) | Give the completed item an immediate action. Prefer a quiet latest-clip row over a popup on every save. |
@@ -188,7 +188,7 @@ HEVC reduced file size by about 34% on this workload. Timing, CPU, and footprint
 
 Read [the native search results and asset instructions](SEARCH-FEASIBILITY.md) and [the ranking fixtures](Tests/SemanticRankingFixtures.json). At the app's tested 0.35 cutoff, quantized MiniLM found 16/20 paraphrases and 4/4 close alternatives. It correctly returned nothing on 8/10 absent queries. The 2 ms warm p95 covered cached vector scoring. A cold two-passage UI test took about 520 ms. Measure first useful result and time to playback separately on a realistic library.
 
-The [speech accuracy study](research/speech-accuracy-2026-11-04.md), [local Whisper comparison](research/whisper-local-models-2026-11-04.md), and [quiet speech notes](research/whispered-speech-2026-11-04.md) provide prior work. Third-party accuracy figures do not establish quality on Timefold's separated channels. Use matched, consented samples with verified transcripts before changing engines.
+The [speech accuracy study](research/speech-accuracy-2026-11-04.md), [local Whisper comparison](research/whisper-local-models-2026-11-04.md), and [quiet speech notes](research/whispered-speech-2026-11-04.md) provide prior work. Third-party accuracy figures do not establish quality on Replay's separated channels. Use matched, consented samples with verified transcripts before changing engines.
 
 ## Verification and delivery
 
@@ -207,5 +207,5 @@ git diff --check
 - For new performance claims, create a repeatable harness using [PipelineBenchmark](Tests/PipelineBenchmark.swift), [HybridLongCheck](Tests/HybridLongCheck.swift), and [ScreenReplayCheck](Tests/ScreenReplayCheck.swift) as starting points. Generate the three-channel input for HybridLongCheck with [fixture.sh](Tests/FLACBufferPrototype/fixture.sh) using macOS say and FFmpeg. The December comparison harnesses were temporary. The existing checks do not reproduce every table above.
 - Use release builds and identical generated inputs. Alternate at least five trials per variant. Report failures, median, range, machine, OS, power mode, and run length. Log CPU seconds, memory footprint, disk counters, output bytes, and time to playable media separately. Validate decoded duration, channel identity, sync markers, and caption offsets. Include one real-time soak through retention rollover.
 - Live checks can capture private audio or screen content. Use an authorized test session with synthetic media. [Scripts/live-sync-check.sh](Scripts/live-sync-check.sh) exercises live audio. [ScreenReplayLiveCheck](Tests/ScreenReplayLiveCheck.swift) and [DeviceChangeLiveCheck](Tests/DeviceChangeLiveCheck.swift) require separate runs. Cover sleep/wake, device changes, explicit Stop Sharing, revoked permission, and low disk in a controlled environment.
-- For an authorized installation, build with `bash Replay/build.sh`. Verify with `codesign --verify --deep --strict --verbose=2 build/Timefold.app`. Confirm the original signing identity and optional semantic assets before replacing the app. Keep a rollback copy. Restarting clears unsaved history. Verify the installed bundle, launch, and actual recording behavior before reporting success.
+- For an authorized installation, build with `bash Replay/build.sh`. Verify with `codesign --verify --deep --strict --verbose=2 build/Replay.app`. Confirm the original signing identity and optional semantic assets before replacing the app. Keep a rollback copy. Restarting clears unsaved history. Verify the installed bundle, launch, and actual recording behavior before reporting success.
 - Hand back the commit, affected flows, test results, before/after evidence, remaining risks, and installation status. Never commit private clips, transcript contents, scratch assets, credentials, or machine-specific paths.

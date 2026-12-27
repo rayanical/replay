@@ -2,7 +2,7 @@ import SwiftUI
 import AVFoundation
 import AppKit
 
-#if !TIMEFOLD_RENDER
+#if !REPLAY_RENDER
 @main struct AudioReplayApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
     @StateObject private var model = ReplayModel.shared
@@ -55,7 +55,7 @@ struct ReplayMenu: View {
             HStack {
                 if showSettings { Button { showSettings = false } label: { Image(systemName: "chevron.left") }.buttonStyle(.plain).help("Back") }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(showSettings ? "Settings" : "Timefold").font(.system(size: 19, weight: .semibold))
+                    Text(showSettings ? "Settings" : "Replay").font(.system(size: 19, weight: .semibold))
                     if !showSettings {
                         HStack(spacing: 5) {
                             Circle().fill(model.status == .recording ? Color.green : Color.secondary).frame(width: 6, height: 6)
@@ -215,7 +215,7 @@ struct ReplayMenu: View {
             case .recording:
                 Label("Screen replay on", systemImage: "rectangle.fill")
             case .needsAccess:
-                Label("Allow screen recording and Timefold will resume automatically.", systemImage: "rectangle.slash")
+                Label("Allow screen recording and Replay will resume automatically.", systemImage: "rectangle.slash")
                 Button("Open Screen Recording Settings") { openPrivacy("ScreenCapture") }.buttonStyle(.link)
             case .unavailable(let reason):
                 Label("Screen unavailable · Reconnecting automatically", systemImage: "rectangle.slash")
@@ -266,7 +266,7 @@ struct ReplayMenu: View {
             Toggle("Open at login", isOn: Binding(get: { model.launchAtLogin }, set: { model.setLogin($0) }))
             Divider()
             Text("Pause keeps history available. Quitting clears unsaved history. The microphone can record while a call is muted.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            HStack { Button("Open clips folder") { ClipLibrary.shared.openFolder() }; Spacer(); Button("Quit Timefold") { NSApp.terminate(nil) } }.buttonStyle(.link).font(.caption)
+            HStack { Button("Open clips folder") { ClipLibrary.shared.openFolder() }; Spacer(); Button("Quit Replay") { NSApp.terminate(nil) } }.buttonStyle(.link).font(.caption)
         }.font(.subheadline)
     }
 }

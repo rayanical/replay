@@ -34,7 +34,7 @@ final class CaptureEngine {
     private lazy var convertedMic = AudioRing(capacity: 262_144)
     private lazy var convertedSystemLeft = AudioRing(capacity: 262_144)
     private lazy var convertedSystemRight = AudioRing(capacity: 262_144)
-    private let writer = DispatchQueue(label: "Timefold.writer", qos: .userInitiated)
+    private let writer = DispatchQueue(label: "Replay.writer", qos: .userInitiated)
     private var drainTimer: DispatchSourceTimer?
     private var store: HybridBuffer?
     private let active = Atomic<Bool>(false)
@@ -62,7 +62,7 @@ final class CaptureEngine {
     private let failed: (String) -> Void
     private var micInstalled = false
     private var micConfigurationObserver: NSObjectProtocol?
-    private let deviceListenerQueue = DispatchQueue(label: "Timefold.device-changes")
+    private let deviceListenerQueue = DispatchQueue(label: "Replay.device-changes")
     private var deviceListeners: [(AudioObjectID, AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)] = []
     private var micStride = 1
     private var systemScratch = [Float](repeating: 0, count: 8192)
@@ -91,12 +91,12 @@ final class CaptureEngine {
                 }
             }
             let description = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
-            description.name = "Timefold system audio"
+            description.name = "Replay system audio"
             description.isPrivate = true
             description.muteBehavior = .unmuted
             try check(AudioHardwareCreateProcessTap(description, &tap), "Create system audio tap")
             let options: [String: Any] = [
-                kAudioAggregateDeviceNameKey as String: "Timefold Capture",
+                kAudioAggregateDeviceNameKey as String: "Replay Capture",
                 kAudioAggregateDeviceUIDKey as String: "local.audio-replay.\(UUID().uuidString)",
                 kAudioAggregateDeviceIsPrivateKey as String: true,
                 kAudioAggregateDeviceIsStackedKey as String: false,
@@ -580,7 +580,7 @@ final class CaptureEngine {
         writer.sync { precondition(store == nil); store = state.store; previousEndNanoseconds = state.endHostNanoseconds }
     }
 
-    #if TIMEFOLD_TESTING
+    #if REPLAY_TESTING
     /// Feeds deterministic samples into the same drain and compression path as capture.
     func configureTest(outputRate: Double, micRate: Double, systemStartNanos: UInt64, micStartNanos: UInt64, systemRate: Double? = nil, resuming: ResumeState? = nil) throws {
         self.outputRate = outputRate

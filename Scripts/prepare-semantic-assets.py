@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare Timefold's optional MiniLM bundle from the tested local inputs."""
+"""Prepare Replay's optional MiniLM bundle from the tested local inputs."""
 
 import argparse
 import hashlib

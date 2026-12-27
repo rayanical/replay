@@ -20,7 +20,7 @@ private final class Results {
             group.enter()
             DispatchQueue.global(qos: .userInitiated).async {
                 defer { group.leave() }
-                let url = FileManager.default.temporaryDirectory.appendingPathComponent("timefold-snapshot-\(UUID()).m4a")
+                let url = FileManager.default.temporaryDirectory.appendingPathComponent("replay-snapshot-\(UUID()).m4a")
                 defer { try? FileManager.default.removeItem(at: url) }
                 do {
                     try SegmentStore.export(snapshot: snapshot, to: url)

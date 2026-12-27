@@ -11,7 +11,7 @@ import Darwin
         func tone(_ hz: Double) -> [Float] { (0..<4800).map { Float(sin(2 * Double.pi * hz * Double($0) / 48000) * 0.2) } }
         let left = tone(400), right = tone(800), mic = tone(1200)
         for _ in 0..<30 { engine.injectTest(system: left, systemRight: right, microphone: mic) }
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("timefold-stereo-\(UUID()).m4a")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("replay-stereo-\(UUID()).m4a")
         defer { try? FileManager.default.removeItem(at: url) }
         try HybridBuffer.export(snapshot: engine.snapshotTest(), to: url)
         let file = try AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: false)

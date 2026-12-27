@@ -105,8 +105,8 @@ actor SemanticClipSearch {
     private var model: MiniLM?
 
     private static func locations() -> (assets: URL, runtime: URL)? {
-        #if TIMEFOLD_TESTING
-        if let path = ProcessInfo.processInfo.environment["TIMEFOLD_TEST_SEMANTIC_ASSETS"] {
+        #if REPLAY_TESTING
+        if let path = ProcessInfo.processInfo.environment["REPLAY_TEST_SEMANTIC_ASSETS"] {
             let directory = URL(fileURLWithPath: path, isDirectory: true)
             return (directory, directory.appendingPathComponent("libonnxruntime.dylib"))
         }

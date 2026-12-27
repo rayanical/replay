@@ -1,4 +1,4 @@
-#include "TimefoldFLAC.h"
+#include "ReplayFLAC.h"
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -13,14 +13,14 @@ static void check(unsigned frames, int pattern) {
     }
     if (pattern == 3) for (unsigned i = 0; i < frames; i++) input[3 * i + 1] = input[3 * i];
     uint8_t *encoded = NULL; size_t length = 0;
-    assert(TFFLACEncode(input, frames, &encoded, &length) == 0 && length > 0);
+    assert(ReplayFLACEncode(input, frames, &encoded, &length) == 0 && length > 0);
     if (pattern == 0) assert(length <= 16);
     int16_t *decoded = NULL; uint32_t decodedFrames = 0;
-    assert(TFFLACDecode(encoded, length, frames, &decoded, &decodedFrames) == 0);
+    assert(ReplayFLACDecode(encoded, length, frames, &decoded, &decodedFrames) == 0);
     assert(decodedFrames == frames && memcmp(input, decoded, (size_t)frames * 3 * sizeof(*input)) == 0);
-    TFFLACFree(decoded);
-    assert(TFFLACDecode(encoded, length, frames - 1, &decoded, &decodedFrames) != 0);
-    TFFLACFree(encoded); free(input);
+    ReplayFLACFree(decoded);
+    assert(ReplayFLACDecode(encoded, length, frames - 1, &decoded, &decodedFrames) != 0);
+    ReplayFLACFree(encoded); free(input);
 }
 int main(void) {
     check(2, 0); check(240000, 0); check(1024, 1); check(240000, 2); check(240000, 1); check(240000, 3);

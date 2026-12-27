@@ -9,7 +9,7 @@ func cpuSeconds() -> Double { var r = rusage(); getrusage(RUSAGE_SELF, &r); retu
 @main struct Check {
  static func main() async throws {
   guard CGPreflightScreenCaptureAccess() else { print("Screen capture permission is not available to this test executable"); exit(2) }
-  let directory = FileManager.default.temporaryDirectory.appendingPathComponent("timefold-live-screen-" + UUID().uuidString, isDirectory: true)
+  let directory = FileManager.default.temporaryDirectory.appendingPathComponent("replay-live-screen-" + UUID().uuidString, isDirectory: true)
   try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions:0o700]); defer { try? FileManager.default.removeItem(at: directory) }
   let recorder = try ScreenReplay(minutes: 1) { error in fputs("Screen replay stopped: \(error)\n", stderr) }
   try await recorder.start()

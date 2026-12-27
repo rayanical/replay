@@ -23,7 +23,7 @@ private final class Flag { let value = Atomic<Bool>(false) }
         defer { _ = second.stop() }
         sleep(4)
         guard !secondFailure.value.load(ordering: .acquiring) else { throw ReplayError.message("Reconnect failed") }
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("timefold-device-change-\(UUID()).m4a")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("replay-device-change-\(UUID()).m4a")
         defer { try? FileManager.default.removeItem(at: url) }
         let done = DispatchSemaphore(value: 0)
         var result: Result<Void, Error>?

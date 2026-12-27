@@ -23,13 +23,13 @@ final class SynchronizedInput {
             guard !microphoneChannels.isEmpty, microphoneChannels[0] > 0 else { throw ReplayError.message("Microphone has no input channels") }
             micBufferCount = microphoneChannels.count
             let description = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
-            description.name = "Timefold system audio"
+            description.name = "Replay system audio"
             description.isPrivate = true
             description.muteBehavior = .unmuted
             try Self.check(AudioHardwareCreateProcessTap(description, &tap), "Create system audio tap")
             let options: [String: Any] = [
-                kAudioAggregateDeviceNameKey as String: "Timefold Capture",
-                kAudioAggregateDeviceUIDKey as String: "local.timefold.capture.\(UUID().uuidString)",
+                kAudioAggregateDeviceNameKey as String: "Replay Capture",
+                kAudioAggregateDeviceUIDKey as String: "local.replay.capture.\(UUID().uuidString)",
                 kAudioAggregateDeviceIsPrivateKey as String: true,
                 kAudioAggregateDeviceIsStackedKey as String: false,
                 kAudioAggregateDeviceMainSubDeviceKey as String: inputUID,

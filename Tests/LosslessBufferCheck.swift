@@ -37,10 +37,10 @@ import FLACCore
             let samples: [Int16]
             if block.mode == .flac {
                 var output: UnsafeMutablePointer<Int16>?, count: UInt32 = 0
-                let status = block.bytes.withUnsafeBytes { raw in TFFLACDecode(raw.bindMemory(to: UInt8.self).baseAddress, raw.count, UInt32(block.frames), &output, &count) }
+                let status = block.bytes.withUnsafeBytes { raw in ReplayFLACDecode(raw.bindMemory(to: UInt8.self).baseAddress, raw.count, UInt32(block.frames), &output, &count) }
                 precondition(status == 0 && Int(count) == block.frames && output != nil)
                 samples = Array(UnsafeBufferPointer(start: output!, count: block.frames * 3))
-                TFFLACFree(output)
+                ReplayFLACFree(output)
             } else {
                 samples = block.bytes.withUnsafeBytes { raw in
                     (0..<(raw.count / 2)).map { raw.loadUnaligned(fromByteOffset: $0 * 2, as: Int16.self) }

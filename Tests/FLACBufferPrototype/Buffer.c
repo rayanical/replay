@@ -1,4 +1,4 @@
-// Throwaway benchmark prototype: not connected to the Timefold app.
+// Throwaway benchmark prototype: not connected to the Replay app.
 #include <libavcodec/avcodec.h>
 #include <libavutil/channel_layout.h>
 #include <libavutil/samplefmt.h>

@@ -155,7 +155,7 @@ enum TranscriptFiles {
         let data = try JSONEncoder().encode(document)
         let dest = url(for: clip)
         let fm = FileManager.default
-        let staging = dest.deletingLastPathComponent().appendingPathComponent(".timefold-transcript-" + UUID().uuidString, isDirectory: true)
+        let staging = dest.deletingLastPathComponent().appendingPathComponent(".replay-transcript-" + UUID().uuidString, isDirectory: true)
         try fm.createDirectory(at: staging, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? fm.removeItem(at: staging) }
         let temporary = staging.appendingPathComponent("transcript")
@@ -165,7 +165,7 @@ enum TranscriptFiles {
     }
 }
 
-/// Reads each source separately. A three-channel Timefold clip contains microphone,
+/// Reads each source separately. A three-channel Replay clip contains microphone,
 /// left system audio and right system audio; stereo copies have mixed sources.
 enum TranscriptAudio {
     static func sources(_ url: URL) throws -> [String] {

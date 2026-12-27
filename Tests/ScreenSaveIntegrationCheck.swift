@@ -7,10 +7,10 @@ import Darwin
 
 @main struct Check {
  @MainActor static func main() async throws {
-  let dir = FileManager.default.temporaryDirectory.appendingPathComponent("timefold-save-integration-" + UUID().uuidString, isDirectory: true)
+  let dir = FileManager.default.temporaryDirectory.appendingPathComponent("replay-save-integration-" + UUID().uuidString, isDirectory: true)
   try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
   defer { try? FileManager.default.removeItem(at: dir) }
-  setenv("TIMEFOLD_TEST_CLIPS_DIRECTORY", dir.path, 1)
+  setenv("REPLAY_TEST_CLIPS_DIRECTORY", dir.path, 1)
   let base = CMClockGetTime(CMClockGetHostTimeClock()).seconds
   let nanos = UInt64((base * 1_000_000_000).rounded())
   let long = CommandLine.arguments.contains("--reconnect")

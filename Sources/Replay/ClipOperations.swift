@@ -5,7 +5,7 @@ import AVFoundation
 enum ClipOperations {
     private static func makeDestination(for source: URL, suffix: String) throws -> (directory: URL, staged: URL, final: URL) {
         let parent = source.deletingLastPathComponent()
-        let staging = parent.appendingPathComponent(".timefold-edit-\(UUID().uuidString)", isDirectory: true)
+        let staging = parent.appendingPathComponent(".replay-edit-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         let name = source.deletingPathExtension().lastPathComponent
         let final = parent.appendingPathComponent("\(name) \(suffix) \(UUID().uuidString.prefix(6)).m4a")

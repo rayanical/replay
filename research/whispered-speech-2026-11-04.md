@@ -1,6 +1,6 @@
 # Whispered and quiet speech transcription
 
-Research notes, 2026-11-04. These findings do not establish which model best recognizes a particular Timefold recording.
+Research notes, 2026-11-04. These findings do not establish which model best recognizes a particular Replay recording.
 
 - **Whispered speech differs from low-volume normal speech.** Whispering changes the speech excitation and acoustic characteristics; amplifying it cannot recreate absent voicing. A study using Irish-dialect whispered speech found OpenAI Whisper large-v2 at 18.8% WER and a WavLM model adapted using whispered and normal speech at 9.22% WER. This is a specific research setup, not a comparison of SpeechAnalyzer, Parakeet v3, or Whisper large-v3, and does not establish production readiness of the fine-tuned model. [Paper](https://arxiv.org/abs/2407.21211)
 - **Wispr Canto's own evaluation** includes a low-volume category mixing whispered and far-field speech. Wispr reports Canto tied for lowest WER in that category among models it evaluated. It does not show a direct SpeechAnalyzer or Parakeet comparison. The evaluation is vendor-conducted and based on its private dataset. [Wispr's methodology](https://wisprflow.ai/canto)

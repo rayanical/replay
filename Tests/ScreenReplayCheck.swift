@@ -8,7 +8,7 @@ import ScreenCaptureKit
 enum ReplayError: LocalizedError { case message(String); var errorDescription: String? { if case .message(let s) = self { return s }; return nil } }
 @main struct Check {
  static func main() async throws {
-  let dir = FileManager.default.temporaryDirectory.appendingPathComponent("timefold-screen-test-" + UUID().uuidString)
+  let dir = FileManager.default.temporaryDirectory.appendingPathComponent("replay-screen-test-" + UUID().uuidString)
   try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false); defer { try? FileManager.default.removeItem(at: dir) }
   let shifted = CommandLine.arguments.contains("--shifted")
   let output = dir.appendingPathComponent("screen.mov"), audioURL = dir.appendingPathComponent("audio.m4a")

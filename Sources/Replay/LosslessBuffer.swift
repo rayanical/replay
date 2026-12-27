@@ -54,7 +54,7 @@ final class LosslessBuffer {
         while offset < count {
             let size = min(count - offset, blockFrames - pendingFrames)
             pending.withUnsafeMutableBufferPointer { destination in
-                TFPCMInterleave(left.advanced(by: offset), right.advanced(by: offset), mic.advanced(by: offset), destination.baseAddress!.advanced(by: pendingFrames * 3), UInt32(size))
+                ReplayPCMInterleave(left.advanced(by: offset), right.advanced(by: offset), mic.advanced(by: offset), destination.baseAddress!.advanced(by: pendingFrames * 3), UInt32(size))
             }
             pendingFrames += size; totalFrames += Int64(size); offset += size
             if pendingFrames == blockFrames { try sealPending() }
@@ -83,9 +83,9 @@ final class LosslessBuffer {
         if mode == .flac {
             var output: UnsafeMutablePointer<UInt8>?
             var length = 0
-            let result = pending.withUnsafeBufferPointer { TFFLACEncode($0.baseAddress, UInt32(pendingFrames), &output, &length) }
+            let result = pending.withUnsafeBufferPointer { ReplayFLACEncode($0.baseAddress, UInt32(pendingFrames), &output, &length) }
             guard result == 0, let output, length > 0 else { throw ReplayError.message("Could not compress audio history") }
-            compressed = Data(bytesNoCopy: output, count: length, deallocator: .custom { pointer, _ in TFFLACFree(pointer) })
+            compressed = Data(bytesNoCopy: output, count: length, deallocator: .custom { pointer, _ in ReplayFLACFree(pointer) })
         }
         if let compressed, compressed.count < pcmSize {
             blocks.append(Block(start: start, frames: pendingFrames, mode: .flac, bytes: compressed))

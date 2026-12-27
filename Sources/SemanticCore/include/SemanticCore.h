@@ -1,5 +1,5 @@
-#ifndef TIMEFOLD_SEMANTIC_CORE_H
-#define TIMEFOLD_SEMANTIC_CORE_H
+#ifndef REPLAY_SEMANTIC_CORE_H
+#define REPLAY_SEMANTIC_CORE_H
 #include <stdint.h>
 #include <stddef.h>
 

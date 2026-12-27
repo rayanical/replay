@@ -15,7 +15,7 @@ private final class FailureFlag { let failed = Atomic<Bool>(false) }
         guard !engine.usesSynchronizedInput else { throw ReplayError.message("Compatibility mode was not selected") }
         sleep(8)
         guard !flag.failed.load(ordering: .acquiring) else { throw ReplayError.message("Compatibility capture failed") }
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("timefold-fallback-live-\(UUID()).m4a")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("replay-fallback-live-\(UUID()).m4a")
         defer { try? FileManager.default.removeItem(at: url) }
         let done = DispatchSemaphore(value: 0)
         var result: Result<Void, Error>?

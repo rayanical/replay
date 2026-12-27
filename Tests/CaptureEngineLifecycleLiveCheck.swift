@@ -13,7 +13,7 @@ private final class FailureFlag { let value = Atomic<Bool>(false) }
             try engine.start()
             guard engine.usesSynchronizedInput else { _ = engine.stop(); throw ReplayError.message("Synchronized backend unavailable") }
             usleep(300_000)
-            let url = FileManager.default.temporaryDirectory.appendingPathComponent("timefold-lifecycle-\(UUID()).m4a")
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("replay-lifecycle-\(UUID()).m4a")
             let completed = DispatchSemaphore(value: 0)
             var result: Result<Void, Error>?
             engine.saveLast(minutes: 1, to: url) { result = $0; completed.signal() }

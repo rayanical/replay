@@ -22,7 +22,7 @@ func cpuTime() -> Double { var r = rusage(); getrusage(RUSAGE_SELF, &r); return 
     precondition(snap.validFrames == 3600 * Int64(n), "wrong history duration")
     var usage = rusage(); getrusage(RUSAGE_SELF, &usage)
     let memory = Double(usage.ru_maxrss) / 1e6
-    let url = FileManager.default.temporaryDirectory.appendingPathComponent("timefold-hour-\(UUID()).m4a")
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("replay-hour-\(UUID()).m4a")
     defer { try? FileManager.default.removeItem(at: url) }
     let saveStart = DispatchTime.now().uptimeNanoseconds, saveCPUStart = cpuTime()
     try HybridBuffer.export(snapshot: snap, to: url)

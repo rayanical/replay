@@ -15,7 +15,7 @@ enum ClipTitles {
     static func write(_ title: String, for clip: URL) throws {
         guard let title = cleaned(title) else { throw ReplayError.message("Enter a clip title.") }
         let fm = FileManager.default
-        let staging = clip.deletingLastPathComponent().appendingPathComponent(".timefold-title-\(UUID())")
+        let staging = clip.deletingLastPathComponent().appendingPathComponent(".replay-title-\(UUID())")
         try fm.createDirectory(at: staging, withIntermediateDirectories: false,
                                attributes: [.posixPermissions: 0o700])
         defer { try? fm.removeItem(at: staging) }
@@ -27,7 +27,7 @@ enum ClipTitles {
 
     static func hasDefaultFilename(_ clip: URL) -> Bool {
         let name = clip.deletingPathExtension().lastPathComponent
-        return name.range(of: #"^Timefold \d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}-[0-9A-Fa-f]{6}$"#, options: .regularExpression) != nil
+        return name.range(of: #"^Replay \d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}-[0-9A-Fa-f]{6}$"#, options: .regularExpression) != nil
     }
 
     static func fallback(for document: TranscriptDocument) -> String? {

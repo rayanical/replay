@@ -160,7 +160,7 @@ final class SearchOverlay: NSObject, NSTextFieldDelegate, NSWindowDelegate {
     private func makePanel() -> SearchPanel {
         let panel = SearchPanel(contentRect: NSRect(x: 0, y: 0, width: 560, height: Self.barHeight),
                                 styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        panel.title = "Search Timefold"
+        panel.title = "Search Replay"
         panel.isReleasedWhenClosed = false
         panel.isFloatingPanel = true
         panel.level = .floating
@@ -219,7 +219,7 @@ final class SearchOverlay: NSObject, NSTextFieldDelegate, NSWindowDelegate {
         return panel
     }
 
-    #if TIMEFOLD_TESTING
+    #if REPLAY_TESTING
     var panelForTest: NSPanel? { panel }
     var inputForTest: NSTextField { input }
     var resultCountForTest: Int { results.count }

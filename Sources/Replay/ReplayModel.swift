@@ -168,12 +168,12 @@ final class ReplayModel: ObservableObject {
         }
     }
     let clipsDirectory: URL = {
-        #if TIMEFOLD_TESTING
-        if let path = ProcessInfo.processInfo.environment["TIMEFOLD_TEST_CLIPS_DIRECTORY"] { return URL(fileURLWithPath: path, isDirectory: true) }
+        #if REPLAY_TESTING
+        if let path = ProcessInfo.processInfo.environment["REPLAY_TEST_CLIPS_DIRECTORY"] { return URL(fileURLWithPath: path, isDirectory: true) }
         #endif
-        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Music/Timefold Clips", isDirectory: true)
+        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Music/Replay Clips", isDirectory: true)
     }()
-    private let controlQueue = DispatchQueue(label: "Timefold.control", qos: .userInitiated)
+    private let controlQueue = DispatchQueue(label: "Replay.control", qos: .userInitiated)
     private var generation: UInt64 = 0
     private var startCancellation: StartCancellation?
     private var capture: CaptureEngine?
@@ -209,8 +209,8 @@ final class ReplayModel: ObservableObject {
         // Only legacy releases wrote a rolling buffer to disk.
         do { try SegmentStore.clearAbandoned() } catch { self.error = "Could not clear old buffer: \(error.localizedDescription)"; return }
         if UserDefaults.standard.bool(forKey: "startedBefore") { start() }
-        #if TIMEFOLD_TESTING
-        if let path = ProcessInfo.processInfo.environment["TIMEFOLD_TEST_CLIP"] {
+        #if REPLAY_TESTING
+        if let path = ProcessInfo.processInfo.environment["REPLAY_TEST_CLIP"] {
             var attempts = 0
             Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] timer in
                 guard let self else { timer.invalidate(); return }
@@ -224,7 +224,7 @@ final class ReplayModel: ObservableObject {
                     return
                 }
                 timer.invalidate()
-                let mode = ProcessInfo.processInfo.environment["TIMEFOLD_TEST_FAILURE"]
+                let mode = ProcessInfo.processInfo.environment["REPLAY_TEST_FAILURE"]
                 let listeners = engine.deviceListenerCountTest
                 let injected = mode == "device" ? engine.injectDeviceChangeTest() : true
                 if mode == "1" { engine.injectFailureTest() }
@@ -814,7 +814,7 @@ final class ReplayModel: ObservableObject {
     private func clipURL(extension suffix: String) -> URL {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd_HH-mm-ss"
-        return clipsDirectory.appendingPathComponent("Timefold \(formatter.string(from: Date()))-\(UUID().uuidString.prefix(6))." + suffix)
+        return clipsDirectory.appendingPathComponent("Replay \(formatter.string(from: Date()))-\(UUID().uuidString.prefix(6))." + suffix)
     }
 
     private func export(_ engine: CaptureEngine, screen: ScreenReplay?, seconds: Int, archived: Bool) {
@@ -909,7 +909,7 @@ final class ReplayModel: ObservableObject {
         }
     }
 
-    #if TIMEFOLD_TESTING
+    #if REPLAY_TESTING
     func configureScreenSaveTest(capture: CaptureEngine, screen: ScreenReplay?) { self.capture = capture; self.screenReplay = screen; self.screenState = screen == nil ? .off : .recording; self.isRunning = true; self.availableSeconds = capture.availableSeconds; refreshTimeline() }
     func archiveHistoryTest() -> Bool { archiveHistory() }
     func failScreenReplayTest(_ error: Error) { screenCaptureFailed(error) }

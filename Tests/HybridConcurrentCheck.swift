@@ -19,7 +19,7 @@ private final class Failures {
         group.enter()
         DispatchQueue.global(qos: .userInitiated).async {
             defer { group.leave() }
-            let url = FileManager.default.temporaryDirectory.appendingPathComponent("timefold-hybrid-concurrent-\(UUID()).m4a")
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("replay-hybrid-concurrent-\(UUID()).m4a")
             defer { try? FileManager.default.removeItem(at: url) }
             do { try HybridBuffer.export(snapshot:snapshot,to:url); let file=try AVAudioFile(forReading:url); if file.length != snapshot.validFrames { failures.add("Snapshot duration mismatch") } }
             catch { failures.add(error.localizedDescription) }

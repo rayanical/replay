@@ -9,10 +9,10 @@ import Foundation
         app.setActivationPolicy(.accessory)
         app.finishLaunching()
         app.activate(ignoringOtherApps: true)
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("timefold-search-\(UUID())")
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("replay-search-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: directory) }
-        setenv("TIMEFOLD_TEST_CLIPS_DIRECTORY", directory.path, 1)
+        setenv("REPLAY_TEST_CLIPS_DIRECTORY", directory.path, 1)
 
         let url = directory.appendingPathComponent("Launch discussion.m4a")
         try makeSilentClip(at: url)
@@ -29,7 +29,7 @@ import Foundation
         try TranscriptFiles.write(document, for: url)
         precondition(ClipTitles.fallback(for: document) == "We agreed to postpone the launch.")
         precondition(!ClipTitles.hasDefaultFilename(url))
-        let defaultName = directory.appendingPathComponent("Timefold 2026-11-21_12-00-00-A1B2C3.m4a")
+        let defaultName = directory.appendingPathComponent("Replay 2026-11-21_12-00-00-A1B2C3.m4a")
         precondition(ClipTitles.hasDefaultFilename(defaultName))
         let matches = TranscriptSearch.hits(document, query: "PÓSTPONE")
         precondition(matches.map(\.seconds) == [3, 8] && matches.allSatisfy { $0.match == "postpone" })
@@ -237,7 +237,7 @@ import Foundation
         library.cancelTrimExport()
         waitUntil("cancelling the trim") { library.savingTrim == nil }
         let leftovers = try FileManager.default.contentsOfDirectory(atPath: directory.path)
-        precondition(!leftovers.contains { $0.contains(" Trim ") || $0.hasPrefix(".timefold-edit-") })
+        precondition(!leftovers.contains { $0.contains(" Trim ") || $0.hasPrefix(".replay-edit-") })
         precondition(library.trimRange == 1.25..<3.75)
         library.saveTrim(clip)
         waitUntil("saving the adjusted selection") { library.savingTrim == nil && library.clips.count == 2 }

@@ -3,22 +3,22 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export CLANG_MODULE_CACHE_PATH="${CLANG_MODULE_CACHE_PATH:-/private/tmp/audio-replay-clang-cache}"
 identities=$(security find-identity -v -p codesigning | awk '/"Apple Development:/ {print $2}')
-identity=${TIMEFOLD_SIGN_IDENTITY:-$identities}
+identity=${REPLAY_SIGN_IDENTITY:-$identities}
 if ! [[ "$identity" =~ ^[[:xdigit:]]{40}$ ]] || ! grep -Fqx "$identity" <<< "$identities"; then
-    echo "Select one valid Apple Development certificate via TIMEFOLD_SIGN_IDENTITY (SHA-1 fingerprint)." >&2
+    echo "Select one valid Apple Development certificate via REPLAY_SIGN_IDENTITY (SHA-1 fingerprint)." >&2
     exit 1
 fi
 swift build --disable-sandbox -c release
-app="$PWD/build/Timefold.app"
+app="$PWD/build/Replay.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp .build/release/AudioReplay "$app/Contents/MacOS/AudioReplay"
 cp Replay/Info.plist "$app/Contents/Info.plist"
-cp Replay/Timefold.icns "$app/Contents/Resources/Timefold.icns"
+cp Replay/Replay.icns "$app/Contents/Resources/Replay.icns"
 cp Sources/FLACCore/LICENSE.Xiph "$app/Contents/Resources/LICENSE.libFLAC.txt"
 cp .build/checkouts/FluidAudio/LICENSE "$app/Contents/Resources/LICENSE.FluidAudio.txt"
 cp Replay/THIRD-PARTY.txt "$app/Contents/Resources/THIRD-PARTY.txt"
-assets="${TIMEFOLD_SEMANTIC_ASSETS:-$PWD/build/SemanticAssets}"
+assets="${REPLAY_SEMANTIC_ASSETS:-$PWD/build/SemanticAssets}"
 if [[ -d "$assets" ]]; then
     semantic="$app/Contents/Resources/SemanticSearch"
     frameworks="$app/Contents/Frameworks"

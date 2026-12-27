@@ -413,7 +413,7 @@ final class ClipLibrary: NSObject, ObservableObject, NSWindowDelegate {
         movePlayer()
     }
 
-    #if TIMEFOLD_TESTING
+    #if REPLAY_TESTING
     func setPlaybackVolumeForTest(_ volume: Float) { player.volume = volume }
     #endif
     private func clearItem() {

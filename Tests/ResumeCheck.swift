@@ -26,7 +26,7 @@ import AVFoundation
         }
         precondition(historyReady.wait(timeout: .now() + 2) == .success)
         let snapshot = try second.snapshotTest()
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("timefold-resume-\(UUID()).m4a")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("replay-resume-\(UUID()).m4a")
         defer { try? FileManager.default.removeItem(at: url) }
         var progress: [Double] = []
         try HybridBuffer.export(snapshot: snapshot, to: url) { progress.append($0) }

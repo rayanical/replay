@@ -48,7 +48,7 @@ struct ClipLibraryView: View {
             if library.clips.isEmpty && library.refreshing {
                 ProgressView("Loading clips…").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if library.clips.isEmpty {
-                ContentUnavailableView("No clips yet", systemImage: "waveform", description: Text("Save a moment from the Timefold menu."))
+                ContentUnavailableView("No clips yet", systemImage: "waveform", description: Text("Save a moment from the Replay menu."))
             } else if let current {
                 HSplitView {
                     if !moments.query.isEmpty {

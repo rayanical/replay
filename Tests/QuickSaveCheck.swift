@@ -9,7 +9,7 @@ import AVFoundation
         let snap = try store.snapshot(seconds: 30)
         precondition(snap.end == store.exportableEnd)
         precondition(snap.validFrames == 30 * 48_000, "\(mode) failed to retain 30 seconds")
-        let path = FileManager.default.temporaryDirectory.appendingPathComponent("timefold-quick-\(UUID()).m4a")
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent("replay-quick-\(UUID()).m4a")
         defer { try? FileManager.default.removeItem(at:path) }
         try HybridBuffer.export(snapshot:snap,to:path)
         let output = try AVAudioFile(forReading:path)

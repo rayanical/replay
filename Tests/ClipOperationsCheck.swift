@@ -16,7 +16,7 @@ import AudioToolbox
     precondition(cut(120) == [0..<(30 * rate)])
     let short = ExcerptRange(match: 1, duration: 9.5, screen: [0..<1, 4.25..<12])
     precondition(short.audio == 0..<456_000 && short.screen == [0..<48_000, 204_000..<456_000])
-    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("timefold-clip-ops-\(UUID())", isDirectory: true)
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("replay-clip-ops-\(UUID())", isDirectory: true)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     defer { try? FileManager.default.removeItem(at: directory) }
     let source = directory.appendingPathComponent("Original.m4a")

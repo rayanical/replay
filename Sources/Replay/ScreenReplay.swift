@@ -26,7 +26,7 @@ final class ScreenReplay: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
         var last: CMSampleBuffer
         var lastTime: Double
     }
-    private let queue = DispatchQueue(label: "Timefold.screen.writer", qos: .utility)
+    private let queue = DispatchQueue(label: "Replay.screen.writer", qos: .utility)
     private var stream: SCStream?
     private var timer: DispatchSourceTimer?
     private var writer: Writer?
@@ -39,13 +39,13 @@ final class ScreenReplay: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
     private let onError: (Error) -> Void
     private let directory: URL
     private static let root: URL = {
-        #if TIMEFOLD_TESTING
-        if let path = ProcessInfo.processInfo.environment["TIMEFOLD_TEST_SCREEN_DIRECTORY"] {
+        #if REPLAY_TESTING
+        if let path = ProcessInfo.processInfo.environment["REPLAY_TEST_SCREEN_DIRECTORY"] {
             return URL(fileURLWithPath: path, isDirectory: true)
         }
         #endif
         return FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Timefold/ScreenReplay", isDirectory: true)
+            .appendingPathComponent("Replay/ScreenReplay", isDirectory: true)
     }()
 
     init(minutes: Int, onError: @escaping (Error) -> Void) throws {
@@ -132,7 +132,7 @@ final class ScreenReplay: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
             }
         } catch { fail(error) }
     }
-    #if TIMEFOLD_TESTING
+    #if REPLAY_TESTING
     func configureTest(width: Int, height: Int) { self.width = width; self.height = height }
     func feedTest(_ buffer: CMSampleBuffer) { queue.sync { self.acceptVideo(buffer) } }
     func rotateTest(at time: Double) { queue.sync { self.rotate(at: time) } }

@@ -17,7 +17,7 @@ import Darwin
             precondition(failure == nil, failure ?? "capture failure")
         }
         let snapshot = try engine.snapshotTest()
-        let timingURL = FileManager.default.temporaryDirectory.appendingPathComponent("timefold-timing-\(UUID()).m4a")
+        let timingURL = FileManager.default.temporaryDirectory.appendingPathComponent("replay-timing-\(UUID()).m4a")
         defer { try? FileManager.default.removeItem(at: timingURL) }
         let done = DispatchSemaphore(value: 0); var capturedHost: UInt64?; var capturedDuration: Double = 0; var saveError: Error?
         engine.saveLast(seconds: 60, to: timingURL, snapshotReady: { host, duration in capturedHost = host; capturedDuration = duration }) { result in if case .failure(let error) = result { saveError = error }; done.signal() }
@@ -25,7 +25,7 @@ import Darwin
         let expectedHost = 1_113_000_000 + UInt64((Double(snapshot.end) / 48000 * 1_000_000_000).rounded())
         let difference = capturedHost > expectedHost ? capturedHost - expectedHost : expectedHost - capturedHost
         precondition(difference < 2_000_000 && abs(capturedDuration - Double(snapshot.validFrames) / 48000) < 0.002, "Audio snapshot timing does not match its buffered frames")
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("timefold-pipeline-\(UUID()).m4a")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("replay-pipeline-\(UUID()).m4a")
         defer { try? FileManager.default.removeItem(at: url) }
         try HybridBuffer.export(snapshot: snapshot, to: url)
         let reader = try AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: false)

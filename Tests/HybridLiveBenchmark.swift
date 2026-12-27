@@ -14,7 +14,7 @@ private func cpu() -> Double { var x = rusage(); getrusage(RUSAGE_SELF, &x); ret
     sleep(20)
     let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9, percent = (cpu() - initial) / elapsed * 100
     guard !failure.flag.load(ordering: .acquiring) else { throw ReplayError.message("Live capture failed") }
-    let url = FileManager.default.temporaryDirectory.appendingPathComponent("timefold-device-benchmark-\(UUID()).m4a")
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("replay-device-benchmark-\(UUID()).m4a")
     defer { try? FileManager.default.removeItem(at: url) }
     let semaphore = DispatchSemaphore(value: 0); var result: Result<Void, Error>?
     let saveStart = DispatchTime.now().uptimeNanoseconds

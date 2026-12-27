@@ -87,7 +87,7 @@ enum CaptionFiles {
     }
     private static func writePrivately(_ data: Data, to destination: URL) throws {
         let fm = FileManager.default
-        let staging = destination.deletingLastPathComponent().appendingPathComponent(".timefold-captions-" + UUID().uuidString, isDirectory: true)
+        let staging = destination.deletingLastPathComponent().appendingPathComponent(".replay-captions-" + UUID().uuidString, isDirectory: true)
         try fm.createDirectory(at: staging, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? fm.removeItem(at: staging) }
         let temp = staging.appendingPathComponent("file")

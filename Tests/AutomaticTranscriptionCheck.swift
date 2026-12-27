@@ -5,7 +5,7 @@ import AppKit
 @main struct AutomaticTranscriptionCheck {
     static func main() throws {
         guard #available(macOS 26, *) else { print("Automatic transcription check skipped on macOS before 26"); return }
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("timefold-auto-check-" + UUID().uuidString, isDirectory: true)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("replay-auto-check-" + UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: directory) }
         let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false)!

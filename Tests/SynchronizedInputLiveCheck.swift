@@ -8,9 +8,9 @@ import Darwin
 @main struct SynchronizedInputLiveCheck {
     static func main() throws {
         setbuf(stdout, nil)
-        let requested = Int(ProcessInfo.processInfo.environment["TIMEFOLD_LIVE_SECONDS"] ?? "12") ?? 12
+        let requested = Int(ProcessInfo.processInfo.environment["REPLAY_LIVE_SECONDS"] ?? "12") ?? 12
         let duration = max(12, min(3600, requested))
-        let interval = max(10, min(100, Int(ProcessInfo.processInfo.environment["TIMEFOLD_DRAIN_MS"] ?? "20") ?? 20))
+        let interval = max(10, min(100, Int(ProcessInfo.processInfo.environment["REPLAY_DRAIN_MS"] ?? "20") ?? 20))
         var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: 0)
         var device: AudioObjectID = 0, size = UInt32(MemoryLayout<AudioObjectID>.size)
         let status = AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &device)
@@ -65,7 +65,7 @@ import Darwin
             }
         }
         guard input.firstHostNanoseconds != 0, frames > max(10, duration - 2) * Int(target) else { throw ReplayError.message("Not enough synchronized frames received") }
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("timefold-sync-live-\(UUID()).m4a")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("replay-sync-live-\(UUID()).m4a")
         defer { try? FileManager.default.removeItem(at: url) }
         try SegmentStore.export(snapshot: store.snapshot(minutes: 60), to: url)
         let reader = try AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: false)

@@ -18,7 +18,7 @@ import AVFoundation
     // The snapshot must stay immutable while later capture changes and clears the store.
     try buffer.appendSilence(frames: n)
     try buffer.remove()
-    let url = FileManager.default.temporaryDirectory.appendingPathComponent("timefold-hybrid-test-\(UUID()).m4a")
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("replay-hybrid-test-\(UUID()).m4a")
     defer { try? FileManager.default.removeItem(at:url) }
     try HybridBuffer.export(snapshot:snap,to:url)
     let file = try AVAudioFile(forReading:url,commonFormat:.pcmFormatFloat32,interleaved:false)
@@ -44,7 +44,7 @@ import AVFoundation
     }
     let tiny = try short.snapshot(minutes: 1)
     precondition(tiny.validFrames == 58)
-    let tinyURL = FileManager.default.temporaryDirectory.appendingPathComponent("timefold-short-\(UUID()).m4a")
+    let tinyURL = FileManager.default.temporaryDirectory.appendingPathComponent("replay-short-\(UUID()).m4a")
     defer { try? FileManager.default.removeItem(at:tinyURL) }
     try HybridBuffer.export(snapshot:tiny,to:tinyURL)
     let tinyFile = try AVAudioFile(forReading:tinyURL)

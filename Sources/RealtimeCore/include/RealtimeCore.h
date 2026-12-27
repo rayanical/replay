@@ -1,5 +1,5 @@
-#ifndef TIMEFOLD_REALTIME_CORE_H
-#define TIMEFOLD_REALTIME_CORE_H
+#ifndef REPLAY_REALTIME_CORE_H
+#define REPLAY_REALTIME_CORE_H
 #include <CoreAudio/CoreAudio.h>
 #include <stddef.h>
 #include <stdint.h>

@@ -1,4 +1,4 @@
-#include "TimefoldFLAC.h"
+#include "ReplayFLAC.h"
 #include "FLAC/stream_encoder.h"
 #include "FLAC/stream_decoder.h"
 #include "share/private.h"
@@ -10,7 +10,7 @@
 
 // Private in-memory blocks are either a silence tag and frame count, or a FLAC
 // stream containing L/R/mic or one shared L/R channel followed by the mic.
-static const uint8_t silenceTag[4] = {'T','F','Z','0'};
+static const uint8_t silenceTag[4] = {'R','P','Z','0'};
 typedef struct { uint8_t *data; size_t length, capacity; int failed; } Output;
 static FLAC__StreamEncoderWriteStatus write_encoded(const FLAC__StreamEncoder *encoder, const FLAC__byte buffer[], size_t bytes, uint32_t samples, uint32_t frame, void *opaque) {
     (void)encoder; (void)samples; (void)frame;
@@ -27,7 +27,7 @@ static FLAC__StreamEncoderWriteStatus write_encoded(const FLAC__StreamEncoder *e
     memcpy(out->data + out->length, buffer, bytes); out->length += bytes;
     return FLAC__STREAM_ENCODER_WRITE_STATUS_OK;
 }
-int TFFLACEncode(const int16_t *samples, uint32_t frames, uint8_t **output, size_t *output_size) {
+int ReplayFLACEncode(const int16_t *samples, uint32_t frames, uint8_t **output, size_t *output_size) {
     if (!samples || !output || !output_size || !frames || frames > 240000) return -1;
     *output = NULL; *output_size = 0;
     int same = 1, silent = 1;
@@ -91,7 +91,7 @@ static FLAC__StreamDecoderWriteStatus write_decoded(const FLAC__StreamDecoder *d
     in->frames += count; return FLAC__STREAM_DECODER_WRITE_STATUS_CONTINUE;
 }
 static void decoder_error(const FLAC__StreamDecoder *decoder, FLAC__StreamDecoderErrorStatus status, void *opaque) { (void)decoder; (void)status; ((Input *)opaque)->failed = 1; }
-int TFFLACDecode(const uint8_t *input, size_t input_size, uint32_t max_frames, int16_t **output, uint32_t *output_frames) {
+int ReplayFLACDecode(const uint8_t *input, size_t input_size, uint32_t max_frames, int16_t **output, uint32_t *output_frames) {
     if (!input || !input_size || !output || !output_frames || !max_frames || max_frames > 240000) return -1;
     *output = NULL; *output_frames = 0; Input in = {.data=input,.size=input_size,.capacity=max_frames};
     if (input_size == sizeof(silenceTag) + sizeof(uint32_t) && !memcmp(input, silenceTag, sizeof(silenceTag))) {
@@ -113,9 +113,9 @@ int TFFLACDecode(const uint8_t *input, size_t input_size, uint32_t max_frames, i
 done:
     FLAC__stream_decoder_delete(dec); free(in.samples); return status;
 }
-void TFFLACFree(void *p) { free(p); }
+void ReplayFLACFree(void *p) { free(p); }
 
-void TFPCMInterleave(const float *left, const float *right, const float *mic, int16_t *output, uint32_t frames) {
+void ReplayPCMInterleave(const float *left, const float *right, const float *mic, int16_t *output, uint32_t frames) {
     for (uint32_t i = 0; i < frames; i++) {
         float values[3] = {left[i], right[i], mic[i]};
         for (unsigned channel = 0; channel < 3; channel++) {
@@ -127,7 +127,7 @@ void TFPCMInterleave(const float *left, const float *right, const float *mic, in
     }
 }
 
-void TFPCMDeinterleave(const void *input, float *left, float *right, float *mic, uint32_t frames) {
+void ReplayPCMDeinterleave(const void *input, float *left, float *right, float *mic, uint32_t frames) {
     const uint8_t *bytes = input;
     for (uint32_t i = 0; i < frames; i++) {
         int16_t values[3]; memcpy(values, bytes + (size_t)i * 6, sizeof(values));

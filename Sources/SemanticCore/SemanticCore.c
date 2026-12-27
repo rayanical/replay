@@ -27,7 +27,7 @@ TFSemantic *TFSemanticOpen(const char *runtime, const char *model) {
     ctx->api = getBase()->GetApi(ORT_API_VERSION);
     if (!ctx->api) goto fail;
     const OrtApi *api = ctx->api;
-    if (!success(api, api->CreateEnv(ORT_LOGGING_LEVEL_ERROR, "Timefold", &ctx->env))) goto fail;
+    if (!success(api, api->CreateEnv(ORT_LOGGING_LEVEL_ERROR, "Replay", &ctx->env))) goto fail;
     if (!success(api, api->DisableTelemetryEvents(ctx->env))) goto fail;
     OrtSessionOptions *options = NULL;
     if (!success(api, api->CreateSessionOptions(&options))) goto fail;

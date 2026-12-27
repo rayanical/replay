@@ -4,7 +4,7 @@ import AppKit
 @main struct PlaybackSeekCheck {
  static func main() throws {
     _ = NSApplication.shared
-    let url = FileManager.default.temporaryDirectory.appendingPathComponent("timefold-seek-\(UUID()).wav")
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("replay-seek-\(UUID()).wav")
     defer { try? FileManager.default.removeItem(at:url) }
     let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1)!
     func createFixture() throws {

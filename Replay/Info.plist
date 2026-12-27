@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>CFBundleName</key><string>Timefold</string>
-<key>CFBundleDisplayName</key><string>Timefold</string>
-<key>CFBundleIconFile</key><string>Timefold</string>
+<key>CFBundleName</key><string>Replay</string>
+<key>CFBundleDisplayName</key><string>Replay</string>
+<key>CFBundleIconFile</key><string>Replay</string>
 <key>CFBundleIdentifier</key><string>local.audioreplay.app</string>
 <key>CFBundleExecutable</key><string>AudioReplay</string>
 <key>CFBundlePackageType</key><string>APPL</string>
@@ -11,7 +11,7 @@
 <key>CFBundleVersion</key><string>1</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>LSUIElement</key><true/>
-<key>NSScreenCaptureUsageDescription</key><string>Timefold records the screen locally only when screen replay is enabled.</string>
-<key>NSMicrophoneUsageDescription</key><string>Timefold buffers your microphone locally so you can save a recent clip.</string>
-<key>NSAudioCaptureUsageDescription</key><string>Timefold buffers your Mac's audio locally so you can save a recent clip.</string>
+<key>NSScreenCaptureUsageDescription</key><string>Replay records the screen locally only when screen replay is enabled.</string>
+<key>NSMicrophoneUsageDescription</key><string>Replay buffers your microphone locally so you can save a recent clip.</string>
+<key>NSAudioCaptureUsageDescription</key><string>Replay buffers your Mac's audio locally so you can save a recent clip.</string>
 </dict></plist>

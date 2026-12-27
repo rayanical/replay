@@ -29,7 +29,7 @@ final class SegmentStore {
     private(set) var totalFrames: Int64 = 0
     var sampleRate: Double { pcmFormat.sampleRate }
 
-    // Used only to remove disk buffers from earlier Timefold versions.
+    // Used only to remove disk buffers from earlier Replay versions.
     static let root = FileManager.default.temporaryDirectory.appendingPathComponent("AudioReplay-Rolling", isDirectory: true)
     static func clearAbandoned(root: URL = root) throws {
         if FileManager.default.fileExists(atPath: root.path) { try FileManager.default.removeItem(at: root) }
@@ -249,7 +249,7 @@ final class SegmentStore {
         var format = snapshot.format
         var file: AudioFileID?
         // Keep incomplete files private and off the final path until fully finalized.
-        let staging = url.deletingLastPathComponent().appendingPathComponent(".timefold-\(UUID().uuidString)", isDirectory: true)
+        let staging = url.deletingLastPathComponent().appendingPathComponent(".replay-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: staging) }
         let temporary = staging.appendingPathComponent("clip.m4a")

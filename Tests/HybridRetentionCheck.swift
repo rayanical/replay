@@ -10,7 +10,7 @@ import AudioToolbox
         try append(50); try buffer.setMode(oldMode == .flac ? .pcm : .flac); try append(20)
         let snapshot = try buffer.snapshot(minutes: 1)
         precondition(snapshot.validFrames == 60 * 48_000 && snapshot.epochs.first!.start == 10 * 48_000, "expired \(oldMode) history retained")
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("timefold-retention-\(UUID()).m4a")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("replay-retention-\(UUID()).m4a")
         defer { try? FileManager.default.removeItem(at: url) }
         try HybridBuffer.export(snapshot: snapshot, to: url)
         let result = try AVAudioFile(forReading: url)
@@ -22,7 +22,7 @@ import AudioToolbox
     let short = try aac.snapshot(minutes: 1)
     guard short.epochs.count == 1, case .aac(let original) = short.epochs[0].content else { fatalError("Missing AAC epoch") }
     let direct = SegmentStore.dropping(short.start - short.epochs[0].start, from: original)
-    let directURL = FileManager.default.temporaryDirectory.appendingPathComponent("timefold-direct-aac-\(UUID()).m4a")
+    let directURL = FileManager.default.temporaryDirectory.appendingPathComponent("replay-direct-aac-\(UUID()).m4a")
     defer { try? FileManager.default.removeItem(at: directURL) }
     try HybridBuffer.export(snapshot:short,to:directURL)
     var file: AudioFileID?

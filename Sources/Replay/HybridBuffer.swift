@@ -187,9 +187,9 @@ final class HybridBuffer {
             guard finish > begin else { continue }
             guard begin == position else { throw ReplayError.message("Audio block is missing") }
             var decoded: UnsafeMutablePointer<Int16>?, frames: UInt32 = 0
-            defer { if let decoded { TFFLACFree(decoded) } }
+            defer { if let decoded { ReplayFLACFree(decoded) } }
             if block.mode == .flac {
-                let status = block.bytes.withUnsafeBytes { raw in TFFLACDecode(raw.bindMemory(to: UInt8.self).baseAddress, raw.count, UInt32(block.frames), &decoded, &frames) }
+                let status = block.bytes.withUnsafeBytes { raw in ReplayFLACDecode(raw.bindMemory(to: UInt8.self).baseAddress, raw.count, UInt32(block.frames), &decoded, &frames) }
                 guard status == 0, Int(frames) == block.frames, decoded != nil else { throw ReplayError.message("Could not decode audio history") }
             }
             try block.bytes.withUnsafeBytes { raw in
@@ -198,7 +198,7 @@ final class HybridBuffer {
                 while remaining > 0 {
                     let count = min(8192, remaining)
                     left.withUnsafeMutableBufferPointer { l in right.withUnsafeMutableBufferPointer { r in mic.withUnsafeMutableBufferPointer { m in
-                        TFPCMDeinterleave(base.advanced(by: offset * 6), l.baseAddress, r.baseAddress, m.baseAddress, UInt32(count))
+                        ReplayPCMDeinterleave(base.advanced(by: offset * 6), l.baseAddress, r.baseAddress, m.baseAddress, UInt32(count))
                     } } }
                     try left.withUnsafeBufferPointer { l in try right.withUnsafeBufferPointer { r in try mic.withUnsafeBufferPointer { m in
                         try consume(l.baseAddress!, r.baseAddress!, m.baseAddress!, count)

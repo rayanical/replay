@@ -62,7 +62,7 @@ FileHandle.standardOutput.write(try JSONEncoder().encode(Output(load: load, inde
 
 
 def apple(passages, queries):
-    with tempfile.TemporaryDirectory(prefix="timefold-embedding-") as directory:
+    with tempfile.TemporaryDirectory(prefix="replay-embedding-") as directory:
         root = Path(directory)
         source = root / "main.swift"
         binary = root / "apple"

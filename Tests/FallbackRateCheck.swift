@@ -13,7 +13,7 @@ import AVFoundation
         let left = tone(400, 96_000, 9_600), right = tone(800, 96_000, 9_600), mic = tone(1200, 44_100, 4_410)
         for _ in 0..<50 { engine.injectTest(system: left, systemRight: right, microphone: mic) }
         precondition(failure == nil, failure ?? "Capture failed")
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("timefold-rates-\(UUID()).m4a")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("replay-rates-\(UUID()).m4a")
         defer { try? FileManager.default.removeItem(at: url) }
         try HybridBuffer.export(snapshot: engine.snapshotTest(), to: url)
         let file = try AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: false)

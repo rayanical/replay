@@ -7,7 +7,7 @@ extension ClipOperations {
         }
         let fm = FileManager.default
         let parent = clip.url.deletingLastPathComponent()
-        let staging = parent.appendingPathComponent(".timefold-edit-\(UUID())", isDirectory: true)
+        let staging = parent.appendingPathComponent(".replay-edit-\(UUID())", isDirectory: true)
         try fm.createDirectory(at: staging, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? fm.removeItem(at: staging) }
         let name = clip.url.deletingPathExtension().lastPathComponent + " Trim \(UUID().uuidString.prefix(6))"
