@@ -4,6 +4,18 @@ import AudioToolbox
 
 @main struct ClipOperationsCheck {
  static func main() throws {
+    let rate: Int64 = 48_000
+    let rollout = ExcerptRange(match: 74, duration: 284, screen: [78..<120])
+    precondition(rollout.audio == (59 * rate)..<(89 * rate))
+    precondition(rollout.preview == "0:59–1:29 · 0:30 audio · Screen in copy 0:19–0:30")
+    func cut(_ time: Double) -> [Range<Int64>] {
+        ExcerptRange(match: time, duration: 120, screen: [78..<120]).screen
+    }
+    precondition(cut(0).isEmpty && cut(63).isEmpty)
+    precondition(cut(80) == [(13 * rate)..<(30 * rate)])
+    precondition(cut(120) == [0..<(30 * rate)])
+    let short = ExcerptRange(match: 1, duration: 9.5, screen: [0..<1, 4.25..<12])
+    precondition(short.audio == 0..<456_000 && short.screen == [0..<48_000, 204_000..<456_000])
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("timefold-clip-ops-\(UUID())", isDirectory: true)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     defer { try? FileManager.default.removeItem(at: directory) }

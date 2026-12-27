@@ -15,25 +15,31 @@ struct ClipSearchResult: Identifiable {
 }
 
 enum ClipMomentSearch {
-    static func find(_ query: String, clips: [SavedClip], documents: [URL: TranscriptDocument], index: [URL: Set<UInt32>] = [:]) -> [ClipSearchResult] {
+    static func find(_ query: String, clips: [SavedClip], documents: [URL: TranscriptDocument], index: [URL: Set<UInt32>] = [:], limit: Int = 5) -> [ClipSearchResult] {
         let key = TranscriptSearch.searchKey(query)
         var results: [ClipSearchResult] = []
+        var seen = Set<String>()
+        var matchedClips = Set<URL>()
         for (position, clip) in clips.enumerated() {
             guard !Task.isCancelled else { return [] }
             if position > 0, let key, let grams = index[clip.url], !grams.contains(key) { continue }
             guard let document = documents[clip.url] else { continue }
-            for hit in TranscriptSearch.hits(document, query: query) {
+            for hit in TranscriptSearch.hits(document, query: query, limitPerSource: limit) {
                 let source = hit.segment.source
                 let id = "\(clip.url.path):\(source):\(hit.seconds)"
-                guard !results.contains(where: { $0.id == id }) else { continue }
+                guard seen.insert(id).inserted else { continue }
+                matchedClips.insert(clip.id)
                 results.append(ClipSearchResult(clip: clip, source: source, seconds: hit.seconds,
                                                 before: hit.before, match: hit.match, after: hit.after))
-                if results.count == 5 { return results }
+                if results.count == limit { return results }
             }
         }
-        for clip in clips where results.count < 5 {
-            guard !results.contains(where: { $0.clip.id == clip.id }),
-                  let title = clip.displayTitle,
+        for clip in clips where results.count < limit {
+            guard !Task.isCancelled else { return [] }
+            guard !matchedClips.contains(clip.id),
+                  let title = [clip.title, clip.url.deletingPathExtension().lastPathComponent].first(where: {
+                      $0.range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+                  }),
                   let range = title.range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) else { continue }
             results.append(ClipSearchResult(clip: clip, source: "Clip title", seconds: 0,
                                             before: String(title[..<range.lowerBound]), match: String(title[range]),
@@ -51,17 +57,13 @@ final class SearchOverlay: NSObject, NSTextFieldDelegate, NSWindowDelegate {
     private let input = NSTextField()
     private var panel: SearchPanel?
     private var content: NSHostingView<SearchResultsView>?
-    private var indexObserver: AnyCancellable?
-    private var searchTask: Task<Void, Never>?
-    private var searchGeneration = 0
-    private var documents: [URL: TranscriptDocument]?
-    private var results: [ClipSearchResult] = []
-    private var selected = 0
+    private let search = MomentSearch()
+    private var observer: AnyCancellable?
+    private var results: [ClipSearchResult] { search.results }
+    private var selected: Int { search.selected }
+    private var notice: String? { search.notice }
     private var targetHeight = barHeight
     private var top: CGFloat = 0
-    private var query = ""
-    private var displayedQuery = ""
-    private var notice: String?
     private var isOpen = false
 
     func toggle() { if isOpen { dismiss() } else { show() } }
@@ -77,53 +79,37 @@ final class SearchOverlay: NSObject, NSTextFieldDelegate, NSWindowDelegate {
         isOpen = true
         targetHeight = Self.barHeight
         input.stringValue = ""
-        query = ""
-        displayedQuery = ""
-        documents = nil
-        results = []
-        notice = nil
-        selected = 0
+        observer = search.objectWillChange.sink { [weak self] in self?.render() }
         panel.setFrame(NSRect(x: visible.midX - width / 2, y: top - targetHeight,
                               width: width, height: targetHeight).integral, display: true)
         render()
         panel.makeKeyAndOrderFront(nil)
         panel.makeFirstResponder(input)
-        indexObserver = library.$transcriptIndex.dropFirst().sink { [weak self] index in
-            guard let self, self.isOpen else { return }
-            self.documents = index
-            self.search()
-        }
+        search.start(library, overlay: true)
         library.refresh()
     }
 
     private func dismiss() {
         guard isOpen else { return }
         isOpen = false
-        searchGeneration += 1
-        searchTask?.cancel()
-        searchTask = nil
-        indexObserver = nil
-        documents = nil
-        Task { await SemanticClipSearch.shared.finishSession() }
+        observer = nil
+        search.close()
         panel?.orderOut(nil)
-        results = []
-        notice = nil
         content?.rootView = resultsView()
     }
 
     func windowDidResignKey(_ notification: Notification) { dismiss() }
 
     func controlTextDidChange(_ notification: Notification) {
-        query = input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        search(resetSelection: true)
+        search.update(input.stringValue)
     }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool {
         if textView.hasMarkedText() { return false }
         switch command {
         case #selector(NSResponder.cancelOperation(_:)): dismiss(); return true
-        case #selector(NSResponder.moveUp(_:)): move(-1); return true
-        case #selector(NSResponder.moveDown(_:)): move(1); return true
+        case #selector(NSResponder.moveUp(_:)): search.move(-1); return true
+        case #selector(NSResponder.moveDown(_:)): search.move(1); return true
         case #selector(NSResponder.insertNewline(_:)):
             if results.indices.contains(selected) { play(results[selected]) }
             return true
@@ -131,66 +117,23 @@ final class SearchOverlay: NSObject, NSTextFieldDelegate, NSWindowDelegate {
         }
     }
 
-    private func move(_ delta: Int) {
-        guard !results.isEmpty else { return }
-        selected = (selected + delta + results.count) % results.count
-        render()
-    }
-
     private func play(_ result: ClipSearchResult) {
-        guard displayedQuery == query, !query.isEmpty else { return }
+        guard isOpen else { return }
         dismiss()
         library.playMoment(result.clip, at: result.seconds)
     }
 
-    private func search(resetSelection: Bool = false) {
-        searchTask?.cancel()
-        searchGeneration += 1
-        if resetSelection { selected = 0 }
-        guard !query.isEmpty else { results = []; notice = nil; render(); return }
-        guard let documents else { results = []; notice = "Loading clips…"; render(); return }
-        let generation = searchGeneration
-        let query = query
-        let clips = library.clips
-        let index = library.exactSearchIndex
-        let allowRelated = (UserDefaults.standard.object(forKey: SemanticClipSearch.setting) as? Bool ?? true)
-            && SemanticClipSearch.isAvailable
-            && query.split(whereSeparator: \.isWhitespace).count >= 3
-        searchTask = Task.detached(priority: .userInitiated) { [weak self] in
-            if query.utf8.count < 3 { try? await Task.sleep(for: .milliseconds(55)) }
-            guard !Task.isCancelled else { return }
-            let matches = ClipMomentSearch.find(query, clips: clips, documents: documents, index: index)
-            let needsRelated = allowRelated && matches.count < 5 && !documents.isEmpty
-            guard !Task.isCancelled else { return }
-            await MainActor.run { [weak self] in
-                self?.apply(matches, query: query, generation: generation,
-                            notice: needsRelated ? "Finding related moments…" :
-                                (documents.isEmpty ? "No searchable transcripts yet" : "No matching moments"))
-            }
-            guard needsRelated else { return }
-            try? await Task.sleep(for: .milliseconds(110))
-            guard !Task.isCancelled else { return }
-            let related = await SemanticClipSearch.shared.find(query, clips: clips, documents: documents, exact: matches)
-            guard !Task.isCancelled else { return }
-            await MainActor.run { [weak self] in
-                self?.apply(matches + related, query: query, generation: generation, notice: "No matching moments")
-            }
-        }
-    }
-
-    private func apply(_ matches: [ClipSearchResult], query: String, generation: Int, notice: String) {
-        guard isOpen, generation == searchGeneration else { return }
-        let activeID = displayedQuery == query && results.indices.contains(selected) ? results[selected].id : nil
-        selected = activeID.flatMap { id in matches.firstIndex { $0.id == id } } ?? 0
-        results = matches
-        displayedQuery = query
-        self.notice = matches.isEmpty ? notice : nil
-        render()
+    private func inspect() {
+        guard isOpen, results.indices.contains(selected) else { return }
+        let result = results[selected]
+        let query = search.query
+        dismiss()
+        library.inspect(result, query: query)
     }
 
     private func resultsView() -> SearchResultsView {
         SearchResultsView(results: results, selected: selected, notice: notice,
-                          rowHeight: Self.rowHeight, play: { [weak self] in self?.play($0) })
+                          rowHeight: Self.rowHeight, play: { [weak self] in self?.play($0) }, inspect: { [weak self] in self?.inspect() })
     }
 
     private func render() {
@@ -271,6 +214,7 @@ final class SearchOverlay: NSObject, NSTextFieldDelegate, NSWindowDelegate {
             host.bottomAnchor.constraint(equalTo: material.bottomAnchor)
         ])
         self.content = host
+        panel.inspect = { [weak self] in self?.inspect() }
         self.panel = panel
         return panel
     }
@@ -285,6 +229,14 @@ final class SearchOverlay: NSObject, NSTextFieldDelegate, NSWindowDelegate {
 }
 
 private final class SearchPanel: NSPanel {
+    var inspect: (() -> Void)?
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.keyCode == 36, event.modifierFlags.contains(.command) {
+            inspect?()
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
     var escape: (() -> Void)?
     override var canBecomeKey: Bool { true }
     override func cancelOperation(_ sender: Any?) { escape?() }
@@ -296,11 +248,12 @@ private struct SearchResultsView: View {
     let notice: String?
     let rowHeight: CGFloat
     let play: (ClipSearchResult) -> Void
+    let inspect: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Divider().opacity(0.7)
-            if let notice {
+            if let notice, results.isEmpty {
                 Text(notice).font(.system(size: 13)).foregroundStyle(.secondary)
                     .padding(.horizontal, 19).frame(height: 38)
             } else if !results.isEmpty {
@@ -311,9 +264,10 @@ private struct SearchResultsView: View {
                 }.padding(.horizontal, 8).padding(.vertical, 4)
                 HStack(spacing: 11) {
                     Label("Select", systemImage: "arrow.up.arrow.down")
-                    Label("Play from here", systemImage: "return")
+                    Label("Play", systemImage: "return")
+                    Button("⌘↩ Inspect in library", action: inspect).buttonStyle(.plain)
                     Spacer()
-                    Text("Esc to close")
+                    Text(notice ?? "Esc to close")
                 }
                 .font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
                 .padding(.horizontal, 18).frame(height: 31)
@@ -328,7 +282,7 @@ private struct SearchResultsView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("\(result.before)\(Text(result.match).bold())\(result.after)")
                         .font(.system(size: 13)).lineLimit(1)
-                    Text((result.related ? "Related · " : "") + result.source + " · " + (result.source != "Clip title" ? (result.clip.displayTitle ?? dateLabel(result.clip.date)) : dateLabel(result.clip.date)))
+                    Text((result.related ? "Related · " : "") + result.source + " · " + (result.source != "Clip title" ? result.clip.title : dateLabel(result.clip.date)))
                         .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 4)
@@ -350,4 +304,115 @@ private struct SearchResultsView: View {
         if Calendar.current.isDateInYesterday(date) { return "Yesterday" }
         return date.formatted(.dateTime.month(.abbreviated).day())
     }
+}
+
+final class MomentSearch: ObservableObject {
+    let objectWillChange = ObservableObjectPublisher()
+    private var observers = Set<AnyCancellable>()
+    private var semantic = SemanticClipSearch()
+    private weak var library: ClipLibrary?
+    private(set) var query = ""
+    private(set) var notice: String?
+    var preferredID: String?
+    private var searchTask: Task<Void, Never>?
+    private var searchGeneration = 0
+    private var documents: [URL: TranscriptDocument]?
+    private(set) var results: [ClipSearchResult] = []
+    private(set) var selected = 0
+
+    private var overlay = false
+
+    func start(_ library: ClipLibrary, overlay: Bool = false) {
+        self.overlay = overlay
+        self.library = library
+        library.$transcriptIndex.dropFirst(overlay ? 1 : 0).sink { [weak self] documents in
+            self?.documents = documents
+            self?.search()
+        }.store(in: &observers)
+        library.$filter.removeDuplicates().dropFirst().sink { [weak self] _ in
+            DispatchQueue.main.async { self?.search(resetSelection: true) }
+        }.store(in: &observers)
+        NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
+            .receive(on: DispatchQueue.main)
+            .map { _ in Self.enabled }.prepend(Self.enabled).removeDuplicates().dropFirst()
+            .sink { [weak self] _ in
+                self?.semantic = SemanticClipSearch()
+                self?.search()
+            }.store(in: &observers)
+    }
+
+    private static var enabled: Bool {
+        UserDefaults.standard.object(forKey: SemanticClipSearch.setting) as? Bool ?? true
+    }
+
+    func close() {
+        observers.removeAll()
+        semantic = SemanticClipSearch()
+        documents = nil
+        library = nil
+        update("")
+    }
+
+    func update(_ text: String) {
+        query = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        search(resetSelection: true)
+    }
+
+    func move(_ delta: Int) {
+        guard !results.isEmpty else { return }
+        selected = (selected + delta + results.count) % results.count
+        preferredID = results[selected].id
+        objectWillChange.send()
+    }
+
+    private func search(resetSelection: Bool = false) {
+        searchTask?.cancel()
+        searchGeneration += 1
+        if resetSelection { selected = 0; preferredID = nil }
+        guard !query.isEmpty else { results = []; notice = nil; objectWillChange.send(); return }
+        guard let library, let documents else { results = []; notice = "Loading clips…"; objectWillChange.send(); return }
+        if !resetSelection, results.indices.contains(selected), preferredID == nil { preferredID = results[selected].id }
+        results = []
+        notice = "Searching…"
+        objectWillChange.send()
+        let semantic = semantic
+        let limit = overlay ? 5 : Int.max
+        let generation = searchGeneration
+        let query = query
+        let clips = overlay ? library.clips : library.clips.filter(library.filter.includes)
+        let index = library.exactSearchIndex
+        let allowRelated = Self.enabled
+            && SemanticClipSearch.isAvailable
+            && query.split(whereSeparator: \.isWhitespace).count >= 3
+        searchTask = Task.detached(priority: .userInitiated) { [weak self] in
+            if query.utf8.count < 3 { try? await Task.sleep(for: .milliseconds(55)) }
+            guard !Task.isCancelled else { return }
+            let matches = ClipMomentSearch.find(query, clips: clips, documents: documents, index: index, limit: limit)
+            let needsRelated = allowRelated && matches.count < 5 && !documents.isEmpty
+            guard !Task.isCancelled else { return }
+            await MainActor.run { [weak self] in
+                self?.apply(matches, generation: generation,
+                            findingRelated: needsRelated)
+            }
+            guard needsRelated else { return }
+            try? await Task.sleep(for: .milliseconds(110))
+            guard !Task.isCancelled else { return }
+            let related = await semantic.find(query, clips: clips, documents: documents, exact: matches)
+            guard !Task.isCancelled else { return }
+            await MainActor.run { [weak self] in
+                self?.apply(matches + related, generation: generation, findingRelated: false)
+            }
+        }
+    }
+
+    private func apply(_ matches: [ClipSearchResult], generation: Int, findingRelated: Bool) {
+        guard generation == searchGeneration else { return }
+        selected = preferredID.flatMap { id in matches.firstIndex { $0.id == id } } ?? 0
+        results = matches
+        if findingRelated { notice = "Finding related moments…" }
+        else if matches.isEmpty { notice = documents?.isEmpty == true ? "No searchable transcripts yet" : "No matching moments" }
+        else { notice = nil }
+        objectWillChange.send()
+    }
+
 }

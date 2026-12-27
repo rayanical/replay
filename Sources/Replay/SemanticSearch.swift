@@ -85,7 +85,6 @@ private final class MiniLM {
 }
 
 actor SemanticClipSearch {
-    static let shared = SemanticClipSearch()
     static let setting = "semanticClipSearchEnabled"
     static var isAvailable: Bool { locations() != nil }
 
@@ -97,7 +96,7 @@ actor SemanticClipSearch {
     }
 
     private struct Entry {
-        let version: Date
+        let segments: [TranscriptSegment]
         let passages: [Passage]
         var vectors: [[Float]] = []
     }
@@ -119,12 +118,6 @@ actor SemanticClipSearch {
             && FileManager.default.fileExists(atPath: runtime.path) ? (assets, runtime) : nil
     }
 
-    func finishSession() { model = nil }
-
-    func invalidate(_ urls: [URL]) {
-        for url in urls { entries[url] = nil }
-    }
-
     func find(_ query: String, clips: [SavedClip], documents: [URL: TranscriptDocument], exact: [ClipSearchResult]) -> [ClipSearchResult] {
         let remaining = 5 - exact.count
         guard remaining > 0, !Task.isCancelled, let locations = Self.locations() else { return [] }
@@ -137,10 +130,10 @@ actor SemanticClipSearch {
         for clip in clips {
             guard !Task.isCancelled else { return [] }
             guard let document = documents[clip.url] else { continue }
-            if entries[clip.url]?.version != document.created {
+            if entries[clip.url]?.segments != document.segments {
                 let passages = Self.passages(in: document)
                 guard !Task.isCancelled else { return [] }
-                entries[clip.url] = Entry(version: document.created, passages: passages)
+                entries[clip.url] = Entry(segments: document.segments, passages: passages)
             }
             guard var entry = entries.removeValue(forKey: clip.url) else { continue }
             defer { entries[clip.url] = entry }

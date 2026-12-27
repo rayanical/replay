@@ -49,3 +49,33 @@ enum ClipOperations {
         }
     }
 }
+
+struct ExcerptRange {
+    let audio: Range<Int64>
+    let screen: [Range<Int64>] // Relative to the copy, preserving gaps.
+    private static let rate: Int64 = 48_000
+
+    init(match: Double, duration: Double, screen coverage: [Range<Double>]) {
+        func frames(_ seconds: Double) -> Int64 { Int64((seconds * Double(Self.rate)).rounded()) }
+        let total = frames(duration)
+        let length = min(total, 30 * Self.rate)
+        let start = min(max(0, frames(match) - length / 2), total - length)
+        let end = start + length
+        audio = start..<end
+        screen = coverage.compactMap { interval in
+            let lower = max(start, frames(interval.lowerBound))
+            let upper = min(end, frames(interval.upperBound))
+            return lower < upper ? (lower - start)..<(upper - start) : nil
+        }
+    }
+
+    var preview: String {
+        func label(_ frame: Int64) -> String {
+            let seconds = Int((Double(frame) / Double(Self.rate)).rounded())
+            return String(format: "%d:%02d", seconds / 60, seconds % 60)
+        }
+        func span(_ range: Range<Int64>) -> String { "\(label(range.lowerBound))–\(label(range.upperBound))" }
+        let picture = screen.isEmpty ? "No screen" : "Screen in copy " + screen.map(span).joined(separator: ", ")
+        return "\(span(audio)) · \(label(Int64(audio.count))) audio · \(picture)"
+    }
+}

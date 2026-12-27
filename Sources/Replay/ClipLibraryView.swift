@@ -6,8 +6,17 @@ private func clipTime(_ seconds: TimeInterval) -> String {
     let total = max(0, Int(seconds.rounded(.down)))
     return total >= 3600 ? String(format: "%d:%02d:%02d", total / 3600, (total / 60) % 60, total % 60) : String(format: "%d:%02d", total / 60, total % 60)
 }
+final class ClipWindow: NSWindow {
+    var handleSearchKey: ((NSEvent) -> Bool)?
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown, handleSearchKey?(event) == true { return }
+        super.sendEvent(event)
+    }
+}
+
 struct ClipLibraryView: View {
     @ObservedObject var library: ClipLibrary
+    @ObservedObject var moments: MomentSearch
     @State private var renaming: SavedClip?
     @State private var renameText = ""
     @State private var renamingFiles = false
@@ -15,7 +24,7 @@ struct ClipLibraryView: View {
     @FocusState private var searching: Bool
 
     var body: some View {
-        let clips = filteredClips
+        let clips = library.clips.filter(library.filter.includes)
         let current = clips.first { $0.url == library.selected } ?? clips.first
         VStack(spacing: 0) {
             HStack {
@@ -41,24 +50,24 @@ struct ClipLibraryView: View {
                 ContentUnavailableView("No clips yet", systemImage: "waveform", description: Text("Save a moment from the Timefold menu."))
             } else if let current {
                 HSplitView {
-                    List(selection: $library.selected) {
-                        ForEach(clips) { clip in
-                            HStack {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(clip.title).font(.headline).lineLimit(1)
-                                    Text(clip.date.formatted(date: .abbreviated, time: .shortened))
-                                    Text(clipTime(clip.duration) + " · " + (clip.screenOnly ? "Silent screen" : clip.hasScreen ? "Audio + screen" : "Audio only"))
-                                    if let hit = hits(clip).first {
-                                        Button(hit.text) { library.selected = clip.url; library.seek(clip, to: hit.start) }
-                                            .buttonStyle(.plain).lineLimit(2)
-                                    }
-                                }.font(.caption)
-                                Spacer()
-                                if library.playing == clip.url { Image(systemName: "speaker.wave.2.fill") }
-                                else if clip.hasScreen { ClipThumbnail(clip: clip) }
-                            }.padding(.vertical, 6).tag(clip.url).contextMenu { actions(clip) }
-                        }
-                    }.id(library.filter).listStyle(.sidebar).frame(minWidth: 260, idealWidth: 260, maxWidth: 300)
+                    if !moments.query.isEmpty {
+                        momentList
+                    } else {
+                        List(selection: $library.selected) {
+                            ForEach(clips) { clip in
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(clip.title).font(.headline).lineLimit(1)
+                                        Text(clip.date.formatted(date: .abbreviated, time: .shortened))
+                                        Text(clipTime(clip.duration) + " · " + (clip.screenOnly ? "Silent screen" : clip.hasScreen ? "Audio + screen" : "Audio only"))
+                                    }.font(.caption)
+                                    Spacer()
+                                    if library.playing == clip.url { Image(systemName: "speaker.wave.2.fill") }
+                                    else if clip.hasScreen { ClipThumbnail(clip: clip) }
+                                }.padding(.vertical, 6).tag(clip.url).contextMenu { actions(clip) }
+                            }
+                        }.id(library.filter).listStyle(.sidebar).frame(minWidth: 260, idealWidth: 260, maxWidth: 300)
+                    }
                     details(current).frame(minWidth: 490, maxWidth: .infinity, maxHeight: .infinity).layoutPriority(1)
                 }
             } else {
@@ -79,6 +88,10 @@ struct ClipLibraryView: View {
         .onChange(of: library.refreshing) { _, busy in
             if !busy { select(current) }
         }
+        .onAppear { library.installSearchKeys(handleSearchKey) }
+        .onChange(of: library.inspecting, initial: true) { _, inspecting in
+            if inspecting { searching = false }
+        }
         .background(Button("Find") { searching = true }.keyboardShortcut("f").hidden())
         .alert(renamingFiles ? "Rename files" : "Edit clip title", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField(renamingFiles ? "File name" : "Clip title", text: $renameText)
@@ -97,20 +110,60 @@ struct ClipLibraryView: View {
         } message: { Text("You can recover it from the Trash.") }
 
     }
-    private func hits(_ clip: SavedClip) -> [TranscriptSegment] {
-        guard !library.searchText.isEmpty, let document = library.transcriptIndex[clip.url] else { return [] }
-        return TranscriptSearch.matching(document, query: library.searchText)
-    }
-    private var filteredClips: [SavedClip] {
-        let term = library.searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let candidates = library.clips.filter(library.filter.includes)
-        guard !term.isEmpty else { return candidates }
-        let key = TranscriptSearch.searchKey(term)
-        return candidates.filter { clip in
-            if clip.title.localizedStandardContains(term) { return true }
-            if let key, let grams = library.exactSearchIndex[clip.url], !grams.contains(key) { return false }
-            return !hits(clip).isEmpty
+    private var momentList: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 5) {
+                    ForEach(Array(moments.results.enumerated()), id: \.element.id) { index, result in
+                        Button {
+                            moments.move(index - moments.selected)
+                            library.review(result)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 5) {
+                                HStack {
+                                    Text(result.clip.title).font(.headline).lineLimit(1)
+                                    Spacer()
+                                    Text(clipTime(result.seconds)).monospacedDigit()
+                                }
+                                Text("\(result.before)\(Text(result.match).bold())\(result.after)").lineLimit(3)
+                                Text((result.related ? "Related · " : "") + result.source).font(.caption).foregroundStyle(.secondary)
+                            }.padding(10).frame(maxWidth: .infinity, alignment: .leading)
+                                .background(index == moments.selected ? Color.accentColor.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 8))
+                                .contentShape(Rectangle())
+                        }.buttonStyle(.plain).id(result.id).contextMenu { actions(result.clip) }
+                    }
+                    if let notice = moments.notice { Text(notice).foregroundStyle(.secondary).padding(10) }
+                }.padding(8)
+            }
+            .onChange(of: moments.selected) { _, index in
+                if moments.results.indices.contains(index) { proxy.scrollTo(moments.results[index].id) }
+            }
         }
+        .safeAreaInset(edge: .bottom) {
+            Text(library.inspecting ? "Esc  Back to results" : "↑ ↓  Select     ↩  Inspect")
+                .font(.caption).foregroundStyle(.secondary).padding(10)
+        }.frame(minWidth: 260, idealWidth: 300, maxWidth: 350)
+    }
+
+    private func handleSearchKey(_ event: NSEvent) -> Bool {
+        guard !moments.query.isEmpty, renaming == nil, deleting == nil,
+              (event.window?.firstResponder as? NSTextView)?.hasMarkedText() != true else { return false }
+        if event.keyCode == 53 && library.inspecting {
+            library.inspecting = false
+            searching = true
+            return true
+        }
+        guard searching, event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty else { return false }
+        switch event.keyCode {
+        case 125: moments.move(1)
+        case 126: moments.move(-1)
+        case 36, 76:
+            if moments.results.indices.contains(moments.selected) {
+                library.review(moments.results[moments.selected])
+            }
+        default: return false
+        }
+        return true
     }
 
     private func select(_ clip: SavedClip?) {
@@ -137,6 +190,15 @@ struct ClipLibraryView: View {
                 Menu { actions(clip) } label: { Image(systemName: "ellipsis.circle").font(.title2) }
                     .menuStyle(.borderlessButton).fixedSize().help("Clip actions")
             }
+            #if DEBUG
+            if library.inspecting, moments.results.indices.contains(moments.selected),
+               moments.results[moments.selected].clip.url == clip.url, !clip.screenOnly {
+                let match = moments.results[moments.selected]
+                Text(ExcerptRange(match: match.seconds, duration: clip.duration,
+                                  screen: library.screenRange.map { [$0] } ?? []).preview)
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            #endif
             if let issue = library.clipErrors[clip.url] {
                 HStack {
                     Text(issue.message).lineLimit(2)

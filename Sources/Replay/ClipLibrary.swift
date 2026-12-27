@@ -92,7 +92,10 @@ final class ClipLibrary: NSObject, ObservableObject, NSWindowDelegate {
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         clearItem()
     }
-    private var window: NSWindow?
+    private var window: ClipWindow?
+    func installSearchKeys(_ handler: @escaping (NSEvent) -> Bool) {
+        window?.handleSearchKey = handler
+    }
     private var refreshGeneration = 0
     private var refreshTask: Task<Void, Never>?
     private struct FileStamp: Equatable {
@@ -121,7 +124,31 @@ final class ClipLibrary: NSObject, ObservableObject, NSWindowDelegate {
     private var refreshCache: [URL: CachedClip] = [:]
     private var directory: URL { ReplayModel.shared.clipsDirectory }
 
-    @Published var searchText = ""
+    let moments = MomentSearch()
+    @Published var inspecting = false
+    @Published var searchText = "" {
+        didSet {
+            guard oldValue != searchText else { return }
+            inspecting = false
+            moments.update(searchText)
+        }
+    }
+
+    func inspect(_ result: ClipSearchResult, query: String) {
+        open(selecting: result.clip.url)
+        searchText = query
+        review(result)
+    }
+
+    func review(_ result: ClipSearchResult) {
+        moments.preferredID = result.id
+        inspecting = true
+        selected = result.clip.url
+        player.pause()
+        playing = nil
+        seek(result.clip, to: result.seconds)
+    }
+
     func open(selecting url: URL? = nil) {
         if let url {
             filter = .all
@@ -130,16 +157,20 @@ final class ClipLibrary: NSObject, ObservableObject, NSWindowDelegate {
         }
         refresh()
         if window == nil {
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 720), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+            moments.start(self)
+            let window = ClipWindow(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 720), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+            self.window = window
             window.delegate = self
             window.title = "Your Clips"; window.minSize = NSSize(width: 760, height: 540); window.isReleasedWhenClosed = false
-            window.contentView = NSHostingView(rootView: ClipLibraryView(library: self))
-            window.center(); self.window = window
+            window.contentView = NSHostingView(rootView: ClipLibraryView(library: self, moments: moments))
+            window.center()
         }
         NSApp.activate(ignoringOtherApps: true); window?.makeKeyAndOrderFront(nil)
     }
     func windowWillClose(_ notification: Notification) {
         stopPlayback()
+        searchText = ""
+        moments.close()
         window?.contentView = nil
         window = nil
     }
@@ -462,7 +493,6 @@ final class ClipLibrary: NSObject, ObservableObject, NSWindowDelegate {
             var completed: [(URL, URL)] = []
             do { for (source, target) in moves { try fm.moveItem(at: source, to: target); completed.append((source, target)) } }
             catch { for (source, target) in completed.reversed() { try? fm.moveItem(at: target, to: source) }; throw error }
-            Task { await SemanticClipSearch.shared.invalidate([clip.url]) }
             if let index = transcriptionQueue.firstIndex(of: clip.url) { transcriptionQueue[index] = destination; persistAutomaticQueue() }
             clipErrors[destination] = clipErrors.removeValue(forKey: clip.url)
             if ReplayModel.shared.lastSaved == clip.url { ReplayModel.shared.lastSaved = destination }
@@ -480,7 +510,6 @@ final class ClipLibrary: NSObject, ObservableObject, NSWindowDelegate {
             do {
                 for file in files { var trashed: NSURL?; try fm.trashItem(at: file, resultingItemURL: &trashed); if let trashed { moved.append((file, trashed as URL)) } }
             } catch { for (original, trashed) in moved.reversed() { try? fm.moveItem(at: trashed, to: original) }; throw error }
-            Task { await SemanticClipSearch.shared.invalidate([clip.url]) }
             transcriptionQueue.removeAll { $0 == clip.url }
             persistAutomaticQueue()
             clipErrors[clip.url] = nil

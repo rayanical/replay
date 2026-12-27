@@ -8,7 +8,7 @@ macOS 15 or later is required. The app needs Microphone and System Audio Recordi
 
 Open **Latest clip** to review a save. Filter clips across the top and select one on the left. Click the waveform or a transcript sentence to seek. Scroll to read ahead, then turn on **Follow playback** to return to the current sentence. If screen recording started late, the player shows **Audio only** until the video begins. Screen-only saves play as silent movies.
 
-Press Control–Shift–Space or choose **Search clips** in the menu to search saved transcripts. Use the arrow keys to choose a result, Return to play from its timestamp, and Escape to close. You can change or disable the search shortcut in Settings. Builds with the MiniLM model installed also find related transcript passages on-device. Exact matches come first. Turn off **Search by meaning** in Settings to use exact matches alone.
+Press Control–Shift–Space or choose **Search clips** in the menu to search saved transcripts. Use the arrow keys to choose a result, Return to play from its timestamp, and Escape to close. Press Command–Return to inspect the passage paused in the library. Escape returns focus to the same search and selection. Use the arrows and Return to inspect another match. You can change or disable the search shortcut in Settings. Builds with the MiniLM model installed also find related transcript passages on-device. Exact matches come first. Turn off **Search by meaning** in Settings to use exact matches alone.
 
 Transcribed clips can show a descriptive title in the library and search. Timefold uses Apple's on-device model when available and a transcript excerpt otherwise. Choose **Edit title** to set your own title. The audio and screen filenames stay the same.
 

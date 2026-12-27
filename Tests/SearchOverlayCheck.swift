@@ -8,6 +8,7 @@ import Foundation
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         app.finishLaunching()
+        app.activate(ignoringOtherApps: true)
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("timefold-search-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -59,6 +60,13 @@ import Foundation
             precondition(actual.map(\.id) == expected.map(\.id) && actual.map(\.match) == expected.map(\.match))
         }
 
+        let many = TranscriptDocument(version: 1, engine: "test", created: Date(), segments:
+            (0..<8).map { .init(source: "Mic", start: Double($0), end: Double($0 + 1), text: "rollout") })
+        let moments = [url: many]
+        precondition(ClipMomentSearch.find("rollout", clips: clips, documents: moments).count == 5)
+        precondition(ClipMomentSearch.find("rollout", clips: clips, documents: moments, limit: .max).count == 8)
+        precondition(ClipMomentSearch.find("second", clips: clips, documents: docs).first?.clip.id == secondURL)
+
         let overlay = SearchOverlay.shared
         let shortcut = GlobalShortcut.search
         shortcut.setEnabled(false)
@@ -72,7 +80,8 @@ import Foundation
         waitUntil("opening from the Carbon event") { overlay.panelForTest?.isVisible == true }
         let panel = overlay.panelForTest!
         let top = panel.frame.maxY
-        precondition(panel.isKeyWindow && panel.frame.height == 56, "Shortcut must open only the focused bar")
+        waitUntil("focusing the panel") { panel.isKeyWindow }
+        precondition(panel.frame.height == 56, "Shortcut must open only the focused bar")
         let input = overlay.inputForTest
         panel.contentView?.layoutSubtreeIfNeeded()
         guard let bounds = panel.contentView?.bounds, bounds.contains(input.frame) else {
@@ -106,13 +115,12 @@ import Foundation
         precondition(panel.frame.height == 56 && input.stringValue.isEmpty)
         panel.cancelOperation(nil)
         precondition(!panel.isVisible)
-        if SemanticClipSearch.isAvailable {
+        if SemanticClipSearch.isAvailable && UserDefaults.standard.object(forKey: SemanticClipSearch.setting) as? Bool != false {
             try pressShortcut()
             waitUntil("reopening for semantic search") { panel.isVisible }
             guard let semanticEditor = input.currentEditor() as? NSTextView else {
                 fatalError("Semantic search field did not take focus")
             }
-            let start = Date()
             semanticEditor.insertText("when did we decide to delay the release", replacementRange: semanticEditor.selectedRange())
             waitUntil("finding the paraphrase with MiniLM") {
                 overlay.resultsForTest.first?.related == true
@@ -124,8 +132,79 @@ import Foundation
             precondition(!panel.isVisible && library.playing?.resolvingSymlinksInPath() == canonicalURL
                          && abs(library.playbackPosition - 1) < 0.15)
             library.stopPlayback()
-            print(String(format: "MiniLM paraphrase reached timed playback in %.0f ms (cold fixture)", -start.timeIntervalSinceNow * 1000))
+            library.searchText = "when did we decide to delay the release"
+            waitUntil("loading related library passages") { library.moments.results.first?.related == true }
+            let defaults = UserDefaults.standard
+            defaults.set(false, forKey: SemanticClipSearch.setting)
+            waitUntil("disabling search by meaning") {
+                library.moments.notice == "No matching moments" && library.moments.results.isEmpty
+            }
+            library.searchText = "postpone the launch"
+            waitUntil("exact search with model disabled") { library.moments.results.count == 2 }
+            precondition(library.moments.results.allSatisfy { !$0.related })
+            library.searchText = "when did we decide to delay the release"
+            defaults.removeObject(forKey: SemanticClipSearch.setting)
+            waitUntil("reloading the model") { library.moments.results.first?.related == true }
+            print("Disabling, exact search, re-enabling and reloading passed")
+            let replacement = TranscriptDocument(version: 1, engine: "test", created: document.created, segments: [
+                .init(source: "Microphone", start: 10, end: 12, text: "A bicycle is parked under the oak tree.")
+            ])
+            try TranscriptFiles.write(replacement, for: url)
+            library.refresh()
+            waitUntil("discarding related passages after a same-date replacement") {
+                !library.refreshing && library.moments.notice == "No matching moments" && library.moments.results.isEmpty
+            }
+            library.searchText = ""
+            print("MiniLM paraphrase playback and same-date transcript replacement passed")
         }
+        let rollout = TranscriptDocument(version: 1, engine: "test", created: document.created, segments: [
+            .init(source: "Microphone", start: 12, end: 16, text: "Can we confirm the rollout date?"),
+            .init(source: "Computer audio", start: 72, end: 77, text: "Let’s move the rollout to Thursday morning.", timings: [
+                .init(start: 72, end: 74, text: "Let’s move the "),
+                .init(start: 74, end: 77, text: "rollout to Thursday morning.")
+            ]),
+            .init(source: "Microphone", start: 88, end: 94, text: "I’ll send the rollout notes to the team.")
+        ])
+        try TranscriptFiles.write(rollout, for: url)
+        func key(_ window: NSWindow, _ code: UInt16, _ text: String, command: Bool = false) {
+            let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: command ? .command : [],
+                                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                        context: nil, characters: text, charactersIgnoringModifiers: text,
+                                        isARepeat: false, keyCode: code)!
+            app.sendEvent(event)
+        }
+        try pressShortcut()
+        waitUntil("opening search for rollout") { panel.isKeyWindow }
+        let field = input.currentEditor() as! NSTextView
+        field.insertText("rollout", replacementRange: field.selectedRange())
+        waitUntil("matching rollout") { overlay.resultCountForTest == 3 }
+        precondition(overlay.resultsForTest[0].after == " date?")
+        key(panel, 125, "\u{f701}")
+        precondition(overlay.selectedForTest == 1 && overlay.resultsForTest[1].seconds == 74)
+        key(panel, 36, "\r", command: true)
+        waitUntil("inspecting paused at the matched word") {
+            library.inspecting && library.moments.results.count == 3 && library.moments.selected == 1 && library.playing == nil &&
+            library.playbackPosition == 74 && app.keyWindow is ClipWindow && !library.refreshing
+        }
+        let window = app.keyWindow!
+        key(window, 53, "\u{1b}")
+        waitUntil("returning focus to the query") {
+            !library.inspecting && (window.firstResponder as? NSTextView)?.string == "rollout"
+        }
+        precondition(library.moments.selected == 1, "Escape lost the selected match")
+        key(window, 125, "\u{f701}")
+        precondition(library.moments.selected == 2, "Down did not select the next result")
+        key(window, 36, "\r")
+        waitUntil("inspecting the next match") { library.inspecting && library.playbackPosition == 88 }
+        try pressShortcut()
+        waitUntil("reopening for playback") { panel.isKeyWindow }
+        let again = input.currentEditor() as! NSTextView
+        again.insertText("rollout", replacementRange: again.selectedRange())
+        waitUntil("repeating rollout") { overlay.resultCountForTest == 3 }
+        key(panel, 125, "\u{f701}")
+        key(panel, 36, "\r")
+        waitUntil("playing at 1:14") { library.playing != nil && abs(library.playbackPosition - 74) < 0.3 }
+        library.stopPlayback()
         guard let clip = library.clips.first else { fatalError("Title test clip is missing") }
         library.editTitle(clip, to: "Quarterly planning")
         waitUntil("refreshing the edited title") { library.clips.first?.title == "Quarterly planning" }
@@ -148,13 +227,18 @@ import Foundation
         waitUntil("evicting a removed transcript") {
             library.transcriptIndex[clip.url] == nil && library.exactSearchIndex[clip.url] == nil
         }
+        print("Rollout keyboard inspection, Escape focus restoration and timed playback passed")
         print("Editable display title persists independently of the filename and is searchable")
         print("Search shortcut opens a focused bar, expands downward, plays the selected timed match, and Escape dismisses it")
     }
 
     private static func waitUntil(_ step: String, _ condition: () -> Bool) {
         let deadline = Date().addingTimeInterval(5)
-        while !condition() && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+        while !condition() && Date() < deadline {
+            if let event = NSApp.nextEvent(matching: .any, until: Date().addingTimeInterval(0.02), inMode: .default, dequeue: true) {
+                NSApp.sendEvent(event)
+            }
+        }
         guard condition() else { fatalError("Timed out while \(step)") }
     }
 
@@ -181,6 +265,6 @@ import Foundation
         let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 48_000)!
         buffer.frameLength = 48_000
         buffer.floatChannelData![0].update(repeating: 0, count: 48_000)
-        for _ in 0..<12 { try output.write(from: buffer) }
+        for _ in 0..<120 { try output.write(from: buffer) }
     }
 }

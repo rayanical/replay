@@ -2,7 +2,7 @@
 
 Implementation brief · 26 December 2026 · baseline `aa76b81` · macOS 15+ · Swift, SwiftUI, AppKit
 
-**Phases 1 and 2 are complete. Start with Phase 3.** The library plays synchronized clips. Next, make it easier to compare search results and return to a specific passage.
+**Phases 1–3 are complete. Start with Phase 4.** Search opens timed passages in the library. Connect the excerpt preview to a verified exporter before exposing the save action.
 
 The end-to-end test is a conversation about a release date. Save the last two minutes after screen capture reconnects. Search for “rollout”, jump to the sentence at 1:14, and save a 30-second copy. The original must remain playable. The copy must accurately describe which parts have video.
 
@@ -12,7 +12,7 @@ This document supersedes the delivery order in [the November roadmap](ROADMAP.md
 
 1. Read the repo instructions and check `git status --short` and `git log -1 --oneline`. Preserve unrelated changes. Compare newer commits with this baseline.
 2. Run the [verification workflow](#verification-and-delivery) on the baseline. Reproduce the target scenario with synthetic data. Capture the current native UI at its actual size.
-3. Write a failing check for the first missing behavior. For Phase 3, start with the “rollout” search and keyboard focus checks.
+3. Write a failing check for the first missing behavior. For Phase 4, start with the decoded boundaries and source isolation of an exported copy.
 4. Implement the smallest working path from capture through save and playback. Keep capture running during export. Verify the saved files independently of UI success messages.
 5. Review the rendered result and failure states. Commit each verified phase separately. Record measurements, unresolved risks, and the next step. Keep temporary renders, logs, and recordings out of Git.
 
@@ -87,6 +87,8 @@ The reconnect test decodes a frame at 1:20 and seeks between 1:14 and 1:20 in bo
 4. Make **Save 30-second copy** available from a matched passage. Implement the range calculation and preview first. Connect the exporter in Phase 4 before exposing the action in a release.
 
 **Pass when** “rollout” opens the sentence “Let’s move the rollout to Thursday morning” at 1:14. Arrow keys, Return, Escape, and repeated queries must work without a mouse. Include unrelated queries that should return nothing. Extend [SearchOverlayCheck](Tests/SearchOverlayCheck.swift) and [SemanticRankingFixtures.json](Tests/SemanticRankingFixtures.json). Use a separate held-out set for cutoff changes.
+
+The native keyboard check covers Return to play, Command–Return to inspect, and Escape to restore the query and selection. A separate 45-result window check preserved the scroll position and focus after inspection. With MiniLM assets present, the search check also toggles the model and replaces a transcript without changing its creation date. The DEBUG build previews the excerpt in the library. The release build keeps it hidden.
 
 ## Phase 4 — Save and share an excerpt safely
 

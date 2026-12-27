@@ -4,13 +4,13 @@ import Speech
 import FluidAudio
 import Darwin
 
-struct TimedText: Codable {
+struct TimedText: Codable, Equatable {
     let start: Double
     let end: Double
     let text: String
 }
 
-struct TranscriptSegment: Codable, Identifiable {
+struct TranscriptSegment: Codable, Equatable, Identifiable {
     var id = UUID()
     let source: String
     let start: Double
@@ -65,19 +65,21 @@ enum TranscriptSearch {
         }
     }
 
-    static func hits(_ document: TranscriptDocument, query: String) -> [Hit] {
-        scan(document, query: query, limitPerSource: 5).map { match in
+    static func hits(_ document: TranscriptDocument, query: String, limitPerSource: Int = 5) -> [Hit] {
+        scan(document, query: query, limitPerSource: limitPerSource).map { match in
             let text = match.text
             let range = match.range
             let end = NSMaxRange(range)
-            let start = max(0, range.location - 32)
-            let tail = min(text.length, end + 80)
+            let segmentStart = range.location - match.character
+            let segmentEnd = max(end, segmentStart + match.segment.text.utf16.count)
+            let start = max(segmentStart, range.location - 32)
+            let tail = min(segmentEnd, end + 80)
             let before = text.rangeOfComposedCharacterSequences(for: NSRange(location: start, length: range.location - start))
             let after = text.rangeOfComposedCharacterSequences(for: NSRange(location: end, length: tail - end))
             return Hit(segment: match.segment, seconds: time(in: match.segment, character: match.character),
-                       before: (before.location > 0 ? "…" : "") + text.substring(with: before),
+                       before: (before.location > segmentStart ? "…" : "") + text.substring(with: before),
                        match: text.substring(with: range),
-                       after: text.substring(with: after) + (NSMaxRange(after) < text.length ? "…" : ""))
+                       after: text.substring(with: after) + (NSMaxRange(after) < segmentEnd ? "…" : ""))
         }
         .sorted { $0.seconds < $1.seconds }
     }

@@ -19,9 +19,12 @@
     "Leave the database alone until we understand why the latest build crashed.",
     "An export should save the audio even when the video writer fails.",
     "The roadmap includes speech search before recognition of words on the screen.",
-    "The April invoice has already been paid, and the other one is still outstanding."
+    "The April invoice has already been paid, and the other one is still outstanding.",
+    "Let’s move the rollout to Thursday morning."
   ],
   "queries": [
+    ["rollout", 20, "exact"],
+    ["where did we park the rental bicycle", null, "absent"],
     ["when did we decide to delay the release", 0, "paraphrase"],
     ["what did we say about shipping as planned", 1, "paraphrase"],
     ["what codec would shrink the rolling buffer", 2, "paraphrase"],
