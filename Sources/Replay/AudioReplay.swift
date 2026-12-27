@@ -76,9 +76,9 @@ struct ReplayMenu: View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 9) {
                 HStack {
-                    Text("Last " + timeLabel(model.selectedDuration > 0 ? model.selectedDuration : selectedSeconds)).fontWeight(.semibold)
+                    Text("Last " + timeLabel(selectedSeconds)).fontWeight(.semibold)
                     Spacer()
-                    Text(timeLabel(model.availableSeconds) + " available").foregroundStyle(.secondary)
+                    Text(timeLabel(model.availableSeconds) + " available").monospacedDigit().foregroundStyle(.secondary)
                 }
                 track("Audio", enabled: model.audioEnabled, color: .blue, ranges: model.screenOnly ? [] : model.timeline.map { [$0.audio] } ?? [], set: model.setAudioEnabled)
                 track("Screen", enabled: model.screenEnabled, color: .green, ranges: model.timeline?.video ?? [], set: model.setScreenEnabled)
@@ -93,7 +93,7 @@ struct ReplayMenu: View {
                 Menu { ForEach(1...model.minutes, id: \.self) { minute in Button(timeLabel(minute * 60)) { model.quickSeconds = minute * 60 } } } label: { Image(systemName: "ellipsis").frame(width: 22) }.menuStyle(.borderlessButton).fixedSize().help("More durations")
             }
             Button { model.save(seconds: selectedSeconds) } label: {
-                HStack { Spacer(); if model.isSaving { Text(model.saveProgress >= 1 ? "Finishing save…" : "Saving audio…"); Text(model.saveStarted, style: .timer).monospacedDigit() } else { Image(systemName: "arrow.down.to.line"); Text(saveTitle).lineLimit(1).minimumScaleFactor(0.8) }; Spacer() }.frame(height: 26)
+                HStack { Spacer(); if model.isSaving { Text(model.saveProgress >= 1 ? "Finishing save…" : "Saving audio…"); Text(model.saveStarted, style: .timer).monospacedDigit() } else { Image(systemName: "arrow.down.to.line"); Text("Save clip") }; Spacer() }.frame(height: 26)
             }.buttonStyle(.borderedProminent).controlSize(.large).disabled(!model.canSave)
             if model.isSaving { ProgressView(value: model.saveProgress) }
             else if let notice = model.saveNotice {
@@ -159,16 +159,9 @@ struct ReplayMenu: View {
     }
     private var coverageLabel: String {
         if !model.audioEnabled && !model.screenEnabled && !model.hasFrozenHistory { return "Enable Audio or Screen to record" }
-        if model.screenOnly { return model.selectedDuration > 0 ? timeLabel(model.selectedDuration) + " screen only" : "Waiting for screen history…" }
+        if model.screenOnly { return model.selectedDuration > 0 ? "Screen only" : "Waiting for screen history…" }
         guard model.availableSeconds > 0 else { return "No history available yet" }
-        return model.timeline?.summary ?? "Checking available history…"
-    }
-
-    private var saveTitle: String {
-        if model.screenOnly && model.selectedDuration > 0 { return "Save " + coverageLabel }
-        guard let timeline = model.timeline else { return "Save last " + timeLabel(selectedSeconds) }
-        if timeline.video?.isEmpty == true { return "Save " + timeLabel(model.selectedDuration) + " audio" }
-        return "Save " + timeline.summary
+        return model.timeline?.coverageLabel ?? "Checking available history…"
     }
 
     private func track(_ name: String, enabled: Bool, color: Color, ranges: [Range<Double>], set: @escaping (Bool) -> Void) -> some View {
@@ -197,10 +190,11 @@ struct ReplayMenu: View {
                 let bounds = CGRect(origin: .zero, size: size)
                 context.fill(Path(bounds), with: .color(.secondary.opacity(0.15)))
                 guard let timeline = model.timeline, !timeline.audio.isEmpty else { return }
-                let scale = size.width / (timeline.end - timeline.audio.lowerBound)
                 func rect(_ range: Range<Double>) -> CGRect {
-                    CGRect(x: (range.lowerBound - timeline.audio.lowerBound) * scale, y: 0,
-                           width: max(1, (range.upperBound - range.lowerBound) * scale), height: size.height)
+                    let part = timeline.barRange(range)
+                    let width = (part.upperBound - part.lowerBound) * size.width
+                    return CGRect(x: part.lowerBound * size.width, y: 0,
+                                  width: width > 0 ? max(1, width) : 0, height: size.height)
                 }
                 for range in ranges { context.fill(Path(rect(range)), with: .color(color)) }
                 if name == "Audio" {
