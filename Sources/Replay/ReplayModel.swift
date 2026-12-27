@@ -446,7 +446,6 @@ final class ReplayModel: ObservableObject {
                     self.availableSeconds = previous == nil ? 0 : self.availableSeconds
                     self.status = previous == nil ? .waiting : .reconnecting
                     UserDefaults.standard.set(true, forKey: "startedBefore")
-                    let startedAt = Date()
                     self.history = nil
                     self.watchdog = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] timer in
                         guard let self, self.generation == token, let capture = self.capture else { timer.invalidate(); return }
@@ -457,7 +456,6 @@ final class ReplayModel: ObservableObject {
                             self.status = .recording
                         }
                         if self.availableSeconds != capture.availableSeconds { self.availableSeconds = capture.availableSeconds }
-                        if Date().timeIntervalSince(startedAt) > 30 { self.recoveryAttempts = 0 }
                         self.refreshTimeline()
                     }
                     return true
@@ -504,7 +502,8 @@ final class ReplayModel: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
             guard let self, self.generation == token, !self.sleeping else { return }
             self.isStarting = true
-            self.beginCapture(token: token)
+            self.isFreezing = old != nil
+            self.beginCapture(token: token, resuming: old)
         }
     }
 
@@ -513,7 +512,8 @@ final class ReplayModel: ObservableObject {
         stopScreenReplay()
         generation &+= 1
         let token = generation
-        recoveryAttempts += 1
+        // Fresh frames prove the previous restart worked, even between watchdog ticks.
+        recoveryAttempts = engine.hasFreshAudio ? 1 : recoveryAttempts + 1
         watchdog?.invalidate(); watchdog = nil
         isRunning = false; isFreezing = true
         status = .reconnecting
@@ -536,7 +536,7 @@ final class ReplayModel: ObservableObject {
                     return
                 }
                 self.isStarting = true
-                let canReconnect = self.hasFrozenHistory && self.recoveryAttempts == 1
+                let canReconnect = self.hasFrozenHistory
                 self.isFreezing = canReconnect
                 self.beginCapture(token: token, resuming: canReconnect ? engine : nil)
             }
@@ -1064,6 +1064,7 @@ final class ReplayModel: ObservableObject {
     }
 
     #if REPLAY_TESTING
+    var audioCaptureForTest: CaptureEngine? { capture }
     func configureScreenSaveTest(capture: CaptureEngine, screen: ScreenReplay?) { self.capture = capture; self.screenReplay = screen; self.screenState = screen == nil ? .off : .recording; self.isRunning = true; self.availableSeconds = capture.availableSeconds; refreshTimeline() }
     func archiveHistoryTest() -> Bool { archiveHistory() }
     func failScreenReplayTest(_ error: Error) { screenCaptureFailed(error) }

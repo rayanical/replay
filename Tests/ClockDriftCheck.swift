@@ -7,25 +7,30 @@ import Foundation
         ClockDriftCorrector.resample(input: input, inputCount: 4097, output: &output, outputCount: 4096)
         precondition(abs(output.first!) < 0.00001 && abs(output[4095] - 1) < 0.00001)
         precondition(zip(output, output.dropFirst()).allSatisfy { $0 <= $1 }, "Correction must not reverse the signal")
-        for difference in [-1, 1] {
-            var system = 0, microphone = 0, maximumSkew = 0
-            // One hour, one simulated 4,800-frame buffer per 100 ms; the
-            // microphone clock is about 208 ppm faster or slower.
-            for _ in 0..<36_000 {
-                system += 4800
-                microphone += 4800 + difference
-                while true {
-                    let frames = min(system, microphone - 1, 4096)
-                    if frames < 1024 { break }
-                    let adjustment = ClockDriftCorrector.correction(microphoneQueued: microphone, systemQueued: system)
-                    system -= frames
-                    microphone -= frames + adjustment
+        for offset in [-5424, 0, 5424] {
+            for block in [960, 4096, 4800, 8192] {
+                for ppm in [-1000, -500, -208, 208, 500, 1000] {
+                    var drift = ClockDriftCorrector()
+                    var system = max(0, -offset), microphone = max(0, offset), peak = 0, remainder = 0
+                    for _ in 0..<(7200 * 48_000 / block) {
+                        system += block
+                        remainder += block * ppm
+                        microphone += block + remainder / 1_000_000
+                        remainder %= 1_000_000
+                        while true {
+                            let frames = ClockDriftCorrector.blockSize(microphoneQueued: microphone, systemQueued: system)
+                            if frames < 1024 { break }
+                            let adjustment = drift.correction(microphoneQueued: microphone, systemQueued: system, frames: frames)
+                            system -= frames
+                            microphone -= frames + adjustment
+                            precondition(microphone >= 0)
+                        }
+                        peak = max(peak, abs(microphone - system - offset))
+                    }
+                    precondition(peak <= 2070, "Two-hour skew: \(peak) frames at \(ppm) ppm, block \(block)")
                 }
-                maximumSkew = max(maximumSkew, abs(microphone - system))
             }
-            print("One-hour simulated drift \(difference): peak queue skew \(maximumSkew) frames")
-            precondition(maximumSkew <= 2050, "Clock drift exceeded approximately 43 ms")
         }
-        print("Clock correction interpolation and one-hour fast/slow-clock simulations passed")
+        print("Clock correction interpolation and 72 two-hour fast/slow-clock simulations passed")
     }
 }

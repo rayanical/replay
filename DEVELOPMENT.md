@@ -59,6 +59,8 @@ Run an explicit 12-second live device capture test (deletes its temporary clip a
 bash Scripts/live-sync-check.sh
 ```
 
+To include the live recovery test, run `REPLAY_LIVE_RECOVERY=1 bash Scripts/check.sh`. It opens the default audio devices, injects 12 rate-change notifications and checks that capture resumes with the same history. It does not change your device settings or save a recording. Actual Bluetooth handoffs and physical clock drift still require hardware testing.
+
 ## Project Layout
 
 - `Sources/Replay/`: SwiftUI menu/settings, Clips library, search overlay, trimming, transcription, storage, and exclusion logic

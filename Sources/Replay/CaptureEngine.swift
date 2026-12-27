@@ -40,6 +40,7 @@ final class CaptureEngine {
     private let active = Atomic<Bool>(false)
     private let bufferedSeconds = Atomic<Int>(0)
     private let systemOverflow = Atomic<Bool>(false)
+    private let micFormatChanged = Atomic<Bool>(false)
     private let micOverflow = Atomic<Bool>(false)
     private let reportedFailure = Atomic<Bool>(false)
     private let freshAudio = Atomic<Bool>(false)
@@ -52,6 +53,7 @@ final class CaptureEngine {
     private var alignmentStartNanoseconds: UInt64?
     private var segmentFrames: Int64 = 0
     private var previousEndNanoseconds: UInt64?
+    private var drift = ClockDriftCorrector()
     private var discardSystem = 0
     private var discardMic = 0
     private var startTime: UInt64 = 0
@@ -218,7 +220,14 @@ final class CaptureEngine {
         guard native.commonFormat == .pcmFormatFloat32 else { throw ReplayError.message("Microphone format is unavailable") }
         try prepareMicBuffers(sampleRate: native.sampleRate, channels: native.channelCount, interleaved: native.isInterleaved, targetRate: targetRate)
         node.installTap(onBus: 0, bufferSize: 2048, format: native) { [weak self] buffer, time in
-            guard let self, self.active.load(ordering: .acquiring), let channel = buffer.floatChannelData?[0] else { return }
+            guard let self, self.active.load(ordering: .acquiring), !self.hasFailure else { return }
+            guard buffer.format.sampleRate == native.sampleRate,
+                  buffer.format.channelCount == native.channelCount,
+                  buffer.format.isInterleaved == native.isInterleaved,
+                  let channel = buffer.floatChannelData?[0] else {
+                self.micFormatChanged.store(true, ordering: .releasing)
+                return
+            }
             guard time.isHostTimeValid, time.hostTime != 0 else { self.missingTimestamp.store(true, ordering: .releasing); return }
             if !self.micRing.push(channel, count: Int(buffer.frameLength), stride: self.micStride) {
                 self.micOverflow.store(true, ordering: .releasing)
@@ -251,7 +260,7 @@ final class CaptureEngine {
     }
 
     private func receiveSystem(_ input: UnsafePointer<AudioBufferList>, time: UnsafePointer<AudioTimeStamp>) {
-        guard active.load(ordering: .acquiring) else { return }
+        guard active.load(ordering: .acquiring), !hasFailure else { return }
         let buffers = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
         guard let first = buffers.first, let data = first.mData, first.mDataByteSize > 0 else { return }
         let host = time.pointee.mHostTime
@@ -294,8 +303,9 @@ final class CaptureEngine {
     }
 
     private func drain() {
-        guard active.load(ordering: .acquiring) else { return }
+        guard active.load(ordering: .acquiring), !hasFailure else { return }
         if let synchronizedInput { drainSynchronized(synchronizedInput); return }
+        if micFormatChanged.load(ordering: .acquiring) { report("Microphone format changed. Reconnecting."); return }
         if missingTimestamp.load(ordering: .acquiring) { report("Audio timing information is unavailable; cannot synchronize sources."); return }
         if systemOverflow.load(ordering: .acquiring) || micOverflow.load(ordering: .acquiring) {
             report("Audio capture could not keep up; recording stopped to avoid a broken clip.")
@@ -372,20 +382,21 @@ final class CaptureEngine {
         while true {
             let availableSystem = min(systemLeft.available(), systemRight.available())
             let availableMic = convertedMic.available()
-            let frames = min(availableSystem, availableMic - 1, 4096)
+            let frames = ClockDriftCorrector.blockSize(microphoneQueued: availableMic, systemQueued: availableSystem)
             if frames < 1024 {
                 if availableSystem > Int(outputRate * 0.5) && availableMic == 0 {
                     report("Microphone audio fell behind; recording stopped to avoid missing speech.")
                 }
                 break
             }
-            let correction = ClockDriftCorrector.correction(microphoneQueued: availableMic, systemQueued: availableSystem)
+            let correction = drift.correction(microphoneQueued: availableMic, systemQueued: availableSystem, frames: frames)
             let inputFrames = frames + correction
             let systemCount = systemScratch.withUnsafeMutableBufferPointer { systemLeft.pop(into: $0.baseAddress!, maximum: frames) }
             let systemRightCount = systemRightScratch.withUnsafeMutableBufferPointer { systemRight.pop(into: $0.baseAddress!, maximum: frames) }
             let micCount = micScratch.withUnsafeMutableBufferPointer { convertedMic.pop(into: $0.baseAddress!, maximum: inputFrames) }
             guard systemCount == frames, systemRightCount == frames, micCount == inputFrames else { report("Audio buffer synchronization failed"); return }
             ClockDriftCorrector.resample(input: micScratch, inputCount: inputFrames, output: &alignedMicScratch, outputCount: frames)
+            guard !hasFailure else { return }
             do {
                 try systemScratch.withUnsafeBufferPointer { left in
                     try systemRightScratch.withUnsafeBufferPointer { right in
@@ -426,7 +437,7 @@ final class CaptureEngine {
             let start = input.firstHostNanoseconds
             guard start != 0, prepareTimeline(start) else { return }
         }
-        while input.pull(into: pcm) > 0 {
+        while !hasFailure && input.pull(into: pcm) > 0 {
             let source: AVAudioPCMBuffer
             if let converter = synchronizedConverter, let output = synchronizedOutput {
                 var supplied = false, error: NSError?
@@ -440,6 +451,7 @@ final class CaptureEngine {
             } else { source = pcm }
             guard source.frameLength > 0, let channels = source.floatChannelData else { continue }
             let frames = Int(source.frameLength)
+            guard !hasFailure else { return }
             do { try store?.append(systemLeft: channels[1], systemRight: channels[2], microphone: channels[0], count: frames) }
             catch { report("Audio buffer failed: \(error.localizedDescription)"); return }
             freshAudio.store(true, ordering: .releasing)

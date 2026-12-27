@@ -11,7 +11,7 @@ swiftc Sources/Replay/ReplayTimeline.swift Tests/TimelineCheck.swift -o "$bin_di
 build_dir="$(swift build --disable-sandbox -c release --show-bin-path)"
 flac_dir="$build_dir/FLACCore.build"
 grep -Ev "/(AudioReplay|FLACCore|RealtimeCore|SemanticCore)\.build/" "$build_dir/AudioReplay.product/Objects.LinkFileList" > "$bin_dir/asr-objects"
-flac_objects=("$flac_dir"/*.o "$flac_dir"/vendor/*.o)
+flac_objects=("$flac_dir"/ReplayFLAC.c.o "$flac_dir"/vendor/*.o)
 clang -O2 -I Sources/FLACCore/include Tests/FLACCoreCheck.c "${flac_objects[@]}" -o "$bin_dir/flac-core"
 "$bin_dir/flac-core"
 swiftc -O -I "$flac_dir" Sources/Replay/SegmentStore.swift Sources/Replay/LosslessBuffer.swift Tests/LosslessBufferCheck.swift "${flac_objects[@]}" -o "$bin_dir/lossless"
@@ -37,7 +37,9 @@ swiftc -O -D REPLAY_TESTING -parse-as-library Sources/Replay/ScreenExclusions.sw
 "$bin_dir/screen-replay" --freeze
 # Exercise the real UI model and playback controller in isolated test processes.
 clang -O2 -I Sources/SemanticCore/include -c Sources/SemanticCore/SemanticCore.c -o "$bin_dir/semantic.o"
-for check in DurationSettingsCheck PlaybackSeekCheck PrivacyStorageCheck ScreenSaveIntegrationCheck SearchOverlayCheck; do
+checks=(DurationSettingsCheck PlaybackSeekCheck PrivacyStorageCheck ScreenSaveIntegrationCheck SearchOverlayCheck)
+if [[ "${REPLAY_LIVE_RECOVERY:-0}" == 1 ]]; then checks+=(LiveRecoveryCheck); fi
+for check in "${checks[@]}"; do
     swiftc -O -D REPLAY_RENDER -D REPLAY_TESTING -I "$build_dir/Modules" \
         -I .build/checkouts/FluidAudio/Sources/MachTaskSelfWrapper/include -I Sources/RealtimeCore/include -I "$flac_dir" \
         -I "$build_dir/SemanticCore.build" Sources/Replay/*.swift "Tests/$check.swift" "$bin_dir/semantic.o" "$bin_dir/realtime.o" "${flac_objects[@]}" \
