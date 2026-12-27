@@ -4,10 +4,25 @@ import ScreenCaptureKit
 import CoreGraphics
 import CoreMedia
 
+enum ScreenReplayError: LocalizedError, Equatable {
+    case lowDiskSpace
+    case exclusionUnavailable(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .lowDiskSpace:
+            return "Not enough free disk space for screen replay. Free space and retry."
+        case .exclusionUnavailable(let detail):
+            return "Could not enforce app exclusions (\(detail))."
+        }
+    }
+}
+
 /// A video-only, disk-backed rolling buffer. The audio recorder remains separate.
 final class ScreenReplay: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     let sessionID = UUID()
     static let bitRate = 1_500_000
+    static let minimumFreeDiskBytes: Int64 = 512_000_000
     fileprivate struct Segment { let url: URL; let start: Double; let end: Double }
     struct Snapshot {
         let directory: URL
@@ -36,8 +51,15 @@ final class ScreenReplay: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
     private var retention: TimeInterval
     private var stopping = false
     private var width = 0, height = 0
+    private var excludedBundleIDs: Set<String>
+    private var filterRevision: UInt64 = 0
+    private var streamStarted = false
+    private var filterUpdating = false
+    private var filterChain: Task<Void, Never>?
     private let onError: (Error) -> Void
     private let directory: URL
+    var sessionDirectory: URL { directory }
+    static var storageRoot: URL { root }
     private static let root: URL = {
         #if REPLAY_TESTING
         if let path = ProcessInfo.processInfo.environment["REPLAY_TEST_SCREEN_DIRECTORY"] {
@@ -48,8 +70,9 @@ final class ScreenReplay: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
             .appendingPathComponent("Replay/ScreenReplay", isDirectory: true)
     }()
 
-    init(minutes: Int, onError: @escaping (Error) -> Void) throws {
+    init(minutes: Int, excludedBundleIDs: Set<String> = [], onError: @escaping (Error) -> Void) throws {
         retention = Double(max(1, min(minutes, 60)) * 60)
+        self.excludedBundleIDs = Set(excludedBundleIDs.compactMap { ScreenExclusions.normalized($0) })
         self.onError = onError
         directory = Self.root.appendingPathComponent("session-" + UUID().uuidString, isDirectory: true)
         super.init()
@@ -66,9 +89,8 @@ final class ScreenReplay: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
         }
     }
     func start() async throws {
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        let main = CGMainDisplayID()
-        guard let display = content.displays.first(where: { $0.displayID == main }) ?? content.displays.first else { throw ReplayError.message("No display is available for screen replay.") }
+        let (startRevision, excluded) = queue.sync { (self.filterRevision, self.excludedBundleIDs) }
+        let (display, filter) = try await buildDisplayFilter(excludedBundleIDs: excluded)
         let scale = min(1.0, min(1920.0 / Double(display.width), 1080.0 / Double(display.height)))
         width = max(2, Int(Double(display.width) * scale) & ~1)
         height = max(2, Int(Double(display.height) * scale) & ~1)
@@ -76,12 +98,24 @@ final class ScreenReplay: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
         config.width = width; config.height = height
         config.minimumFrameInterval = CMTime(value: 1, timescale: 15)
         config.queueDepth = 4; config.showsCursor = true; config.capturesAudio = false
-        let filter = SCContentFilter(display: display, excludingWindows: [])
         let stream = SCStream(filter: filter, configuration: config, delegate: self)
         try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
-        let accepted = queue.sync { () -> Bool in guard !self.stopping else { return false }; self.stream = stream; return true }
+        let accepted = queue.sync { () -> Bool in
+            guard !self.stopping else { return false }
+            self.stream = stream
+            if self.filterRevision != startRevision { self.filterUpdating = true }
+            return true
+        }
         guard accepted else { throw CancellationError() }
         try await stream.startCapture()
+        let needsRefresh = queue.sync { () -> Set<String>? in
+            guard !self.stopping else { return nil }
+            self.streamStarted = true
+            return self.filterRevision != startRevision ? self.excludedBundleIDs : nil
+        }
+        if let latestExcluded = needsRefresh {
+            try await updateExcludedApps(latestExcluded)
+        }
         queue.async { [weak self] in
             guard let self, !self.stopping else { return }
             let timer = DispatchSource.makeTimerSource(queue: self.queue)
@@ -89,6 +123,80 @@ final class ScreenReplay: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
             timer.setEventHandler { [weak self] in self?.rotate() }
             self.timer = timer; timer.resume()
         }
+    }
+
+    func updateExcludedApps(_ bundleIDs: Set<String>) async throws {
+        let normalized = Set(bundleIDs.compactMap { ScreenExclusions.normalized($0) })
+        let state = queue.sync { () -> (revision: UInt64, stream: SCStream?, previous: Task<Void, Never>?) in
+            self.excludedBundleIDs = normalized
+            self.filterRevision &+= 1
+            guard !self.stopping, self.streamStarted, let stream = self.stream else {
+                return (self.filterRevision, nil, nil)
+            }
+            self.filterUpdating = true
+            return (self.filterRevision, stream, self.filterChain)
+        }
+        guard let activeStream = state.stream else { return }
+        var caughtError: Error?
+        let task = Task {
+            await state.previous?.value
+            let stillCurrent = self.queue.sync { !self.stopping && self.filterRevision == state.revision }
+            guard stillCurrent else { return }
+            do {
+                let (_, filter) = try await self.buildDisplayFilter(excludedBundleIDs: normalized)
+                let shouldApply = self.queue.sync { !self.stopping && self.filterRevision == state.revision }
+                guard shouldApply else { return }
+                try await activeStream.updateContentFilter(filter)
+                self.queue.sync {
+                    if self.filterRevision == state.revision { self.filterUpdating = false }
+                }
+            } catch {
+                let isCurrent = self.queue.sync { !self.stopping && self.filterRevision == state.revision }
+                guard isCurrent else { return }
+                let ns = error as NSError
+                let finalError: Error
+                if error is ScreenReplayError || (ns.domain == SCStreamErrorDomain && ns.code == SCStreamError.Code.userDeclined.rawValue) {
+                    finalError = error
+                } else {
+                    finalError = ScreenReplayError.exclusionUnavailable(error.localizedDescription)
+                }
+                caughtError = finalError
+                self.queue.async { self.fail(finalError) }
+            }
+        }
+        queue.sync { self.filterChain = task }
+        await task.value
+        if let caughtError { throw caughtError }
+    }
+
+    private func buildDisplayFilter(excludedBundleIDs: Set<String>) async throws -> (SCDisplay, SCContentFilter) {
+        var lastMissing: [RunningAppIdentity] = []
+        for attempt in 0..<2 {
+            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+            let main = CGMainDisplayID()
+            guard let display = content.displays.first(where: { $0.displayID == main }) ?? content.displays.first else {
+                throw ReplayError.message("No display is available for screen replay.")
+            }
+            if excludedBundleIDs.isEmpty {
+                return (display, SCContentFilter(display: display, excludingWindows: []))
+            }
+            let running = ScreenExclusions.runningApps()
+            let shareablePIDs = Set(content.applications.map(\.processID))
+            let missing = ScreenExclusions.missingRunningApps(excluded: excludedBundleIDs, running: running, shareablePIDs: shareablePIDs)
+            if missing.isEmpty {
+                let excluded = content.applications.filter {
+                    guard let id = ScreenExclusions.normalized($0.bundleIdentifier) else { return false }
+                    return excludedBundleIDs.contains(id)
+                }
+                return (display, SCContentFilter(display: display, excludingApplications: excluded, exceptingWindows: []))
+            }
+            lastMissing = missing
+            if attempt == 0 {
+                try await Task.sleep(for: .milliseconds(120))
+            }
+        }
+        let list = Set(lastMissing.map(\.bundleIdentifier)).sorted().joined(separator: ", ")
+        throw ScreenReplayError.exclusionUnavailable("missing from display list: \(list)")
     }
     func setRetention(minutes: Int) { queue.async { self.retention = Double(max(1, min(60, minutes)) * 60); self.evict(now: Self.hostTime()) } }
     func freeze() { stop(keepingHistory: true) }
@@ -115,8 +223,25 @@ final class ScreenReplay: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
         guard type == .screen else { return }
         acceptVideo(sampleBuffer)
     }
+    static func isCompleteFrame(_ sampleBuffer: CMSampleBuffer) -> Bool {
+        guard let raw = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) else {
+            return true
+        }
+        guard let list = raw as? [NSDictionary], let first = list.first else {
+            return false
+        }
+        guard let value = first[SCStreamFrameInfo.status.rawValue] else {
+            return true
+        }
+        guard let number = value as? NSNumber,
+              let status = SCFrameStatus(rawValue: number.intValue) else {
+            return false
+        }
+        return status == .complete
+    }
+
     private func acceptVideo(_ sampleBuffer: CMSampleBuffer) {
-        guard !stopping, CMSampleBufferIsValid(sampleBuffer), CMSampleBufferDataIsReady(sampleBuffer), CMSampleBufferGetImageBuffer(sampleBuffer) != nil else { return }
+        guard !stopping, !filterUpdating, Self.isCompleteFrame(sampleBuffer), CMSampleBufferIsValid(sampleBuffer), CMSampleBufferDataIsReady(sampleBuffer), CMSampleBufferGetImageBuffer(sampleBuffer) != nil else { return }
         let time = CMSampleBufferGetPresentationTimeStamp(sampleBuffer).seconds
         guard time.isFinite else { return }
         do {
@@ -155,7 +280,7 @@ final class ScreenReplay: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
     private func rotate(at time: Double? = nil) {
         guard let current = writer else { evict(now: Self.hostTime()); return }
         guard pendingFinishes < 3 else { fail(ReplayError.message("Screen storage is too slow to keep up.")); return }
-        if let available = try? directory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage, available < 512_000_000 { fail(ReplayError.message("Not enough free disk space for screen replay.")); return }
+        if let available = try? directory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage, available < Self.minimumFreeDiskBytes { fail(ScreenReplayError.lowDiskSpace); return }
         writer = nil
         let end = max(current.lastTime + 1.0 / 15.0, time ?? Self.hostTime())
         // Repeat the final frame at the segment end, so a static screen remains visible.

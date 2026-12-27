@@ -1,6 +1,7 @@
 import SwiftUI
 import AVFoundation
 import AppKit
+import UniformTypeIdentifiers
 
 #if !REPLAY_RENDER
 @main struct AudioReplayApp: App {
@@ -40,6 +41,7 @@ struct ReplayMenu: View {
     private var selectedSeconds: Int { min(model.quickSeconds, model.minutes * 60) }
     @State private var discardPrevious = false
     @State private var discardPaused = false
+    @State private var confirmClearCache = false
 
     private var storageEstimate: String {
         let minutes = Double(model.minutes)
@@ -217,11 +219,27 @@ struct ReplayMenu: View {
             case .needsAccess:
                 Label("Allow screen recording and Replay will resume automatically.", systemImage: "rectangle.slash")
                 Button("Open Screen Recording Settings") { openPrivacy("ScreenCapture") }.buttonStyle(.link)
+            case .paused(let reason):
+                Label("Screen replay paused", systemImage: "rectangle.slash")
+                Text(reason).foregroundStyle(.secondary)
+                Button("Retry screen replay") { model.retryScreenReplay() }.buttonStyle(.link)
             case .unavailable(let reason):
                 Label("Screen unavailable · Reconnecting automatically", systemImage: "rectangle.slash")
                 Text(reason).foregroundStyle(.secondary)
             }
         }.font(.caption).fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func chooseExcludedApp() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.applicationBundle]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.directoryURL = URL(fileURLWithPath: "/Applications", isDirectory: true)
+        panel.prompt = "Exclude"
+        guard panel.runModal() == .OK, let url = panel.url,
+              let app = ScreenExclusions.appFromBundle(at: url) else { return }
+        model.addExcludedApp(app)
     }
 
     private var settings: some View {
@@ -233,8 +251,77 @@ struct ReplayMenu: View {
                 screenFeedback
                 Text("Main display · HEVC · up to 1080p at 15 fps")
                     .font(.caption).foregroundStyle(.secondary)
-                Text("Temporary disk estimate · \(model.minutes * ScreenReplay.bitRate * 60 / 8_000_000) MB")
-                    .font(.caption).foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Excluded apps")
+                        Spacer()
+                        Menu {
+                            let candidates = ScreenExclusions.runningCandidates(excluding: model.excludedApps)
+                            if !candidates.isEmpty {
+                                ForEach(candidates) { app in
+                                    Button(app.name) { model.addExcludedApp(app) }
+                                }
+                                Divider()
+                            }
+                            Button("Choose app…") { chooseExcludedApp() }
+                        } label: {
+                            Label("Add", systemImage: "plus")
+                        }.menuStyle(.borderlessButton).fixedSize()
+                    }
+                    if !model.excludedApps.isEmpty {
+                        ForEach(model.excludedApps) { app in
+                            HStack(spacing: 6) {
+                                Text(app.name).lineLimit(1)
+                                Spacer()
+                                Button { model.removeExcludedApp(app) } label: {
+                                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                                }.buttonStyle(.plain).help("Remove \(app.name)")
+                            }.font(.caption)
+                        }
+                    }
+                    Text("Hides listed app windows from screen replay. Does not block microphone, system audio, or notifications.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("Storage")
+                    Spacer()
+                    if model.isMeasuringStorage {
+                        Text("Measuring…").font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        Button("Refresh") { model.refreshStorageUsage() }.buttonStyle(.link).font(.caption)
+                    }
+                }
+                if let usage = model.storageUsage {
+                    HStack {
+                        Text("Rolling screen cache").foregroundStyle(.secondary)
+                        Spacer()
+                        Text(StorageUsage.format(usage.totalScreenCacheBytes)).monospacedDigit()
+                    }.font(.caption)
+                    if usage.pausedScreenBytes > 0 {
+                        Text("Includes \(StorageUsage.format(usage.pausedScreenBytes)) from paused or previous history.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    HStack {
+                        Text("Saved clips (\(usage.savedClipCount))").foregroundStyle(.secondary)
+                        Spacer()
+                        Text(StorageUsage.format(usage.savedClipsBytes)).monospacedDigit()
+                    }.font(.caption)
+                    if usage.totalScreenCacheBytes > 0 {
+                        Button("Clear rolling cache") { confirmClearCache = true }
+                            .buttonStyle(.link).font(.caption)
+                            .disabled(model.isSaving || model.isFreezing || model.isClearingCache)
+                            .confirmationDialog(
+                                "Clear \(StorageUsage.format(usage.totalScreenCacheBytes)) of rolling screen cache?",
+                                isPresented: $confirmClearCache
+                            ) {
+                                Button("Clear rolling cache", role: .destructive) { model.clearScreenCache() }
+                            } message: {
+                                Text("Saved clips in Replay Clips will not be affected.")
+                            }
+                    }
+                }
             }
             DisclosureGroup("Advanced") {
                 VStack(alignment: .leading, spacing: 6) {
@@ -267,7 +354,7 @@ struct ReplayMenu: View {
             Divider()
             Text("Pause keeps history available. Quitting clears unsaved history. The microphone can record while a call is muted.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack { Button("Open clips folder") { ClipLibrary.shared.openFolder() }; Spacer(); Button("Quit Replay") { NSApp.terminate(nil) } }.buttonStyle(.link).font(.caption)
-        }.font(.subheadline)
+        }.font(.subheadline).onAppear { model.refreshStorageUsage() }
     }
 }
 private struct DurationButtonStyle: ButtonStyle {

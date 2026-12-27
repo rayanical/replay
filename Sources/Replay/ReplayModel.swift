@@ -34,16 +34,20 @@ final class ReplayModel: ObservableObject {
     @Published private(set) var audioEnabled = !UserDefaults.standard.bool(forKey: "audioCaptureDisabled")
     @Published private(set) var screenEnabled = UserDefaults.standard.bool(forKey: "screenReplayEnabled")
     enum ScreenState: Equatable {
-        case off, starting, recording, needsAccess, unavailable(String)
+        case off, starting, recording, needsAccess, paused(String), unavailable(String)
     }
     @Published private(set) var screenState: ScreenState = .off
     var screenIsRecording: Bool { screenState == .recording && isRunning }
     var screenUnavailable: Bool {
         switch screenState {
-        case .needsAccess, .unavailable: return true
+        case .needsAccess, .paused, .unavailable: return true
         default: return false
         }
     }
+    @Published private(set) var excludedApps: [ExcludedApp] = ScreenExclusions.load()
+    @Published private(set) var storageUsage: StorageUsage?
+    @Published private(set) var isMeasuringStorage = false
+    @Published private(set) var isClearingCache = false
     @Published var automaticallyTranscribe = UserDefaults.standard.object(forKey: "automaticallyTranscribe") as? Bool ?? true {
         didSet {
             UserDefaults.standard.set(automaticallyTranscribe, forKey: "automaticallyTranscribe")
@@ -72,7 +76,7 @@ final class ReplayModel: ObservableObject {
     private var currentSave: URL?
     private var permissionTimer: Timer?
     private var sleeping = false
-    var canSave: Bool { (isRunning || hasFrozenHistory) && !isSaving && !isFreezing && availableSeconds > 0 }
+    var canSave: Bool { (isRunning || hasFrozenHistory) && !isSaving && !isFreezing && !isClearingCache && availableSeconds > 0 }
     var selectedDuration: Int { min(quickSeconds, minutes * 60, availableSeconds) }
     @Published private var history: CaptureEngine.History?
     @Published private var coverage: [Range<Double>]?
@@ -186,8 +190,11 @@ final class ReplayModel: ObservableObject {
     private var canPromptForScreen = false
     var hasScreenAccess: () -> Bool = CGPreflightScreenCaptureAccess
     var beginScreenStream: @MainActor (ScreenReplay) async throws -> Void = { try await $0.start() }
+    var updateScreenExclusions: @MainActor (ScreenReplay, Set<String>) async throws -> Void = { try await $0.updateExcludedApps($1) }
     private var observer: NSObjectProtocol?
     private var wakeObserver: NSObjectProtocol?
+    private var launchObserver: NSObjectProtocol?
+    private var terminateObserver: NSObjectProtocol?
     private var resumeAfterSleep = false
     private var watchdog: Timer?
     private var recoveryAttempts = 0
@@ -205,6 +212,12 @@ final class ReplayModel: ObservableObject {
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
             self?.sleeping = false
             self?.resumeIfAwake()
+        }
+        launchObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main) { [weak self] note in
+            self?.handleApplicationLifecycle(note)
+        }
+        terminateObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { [weak self] note in
+            self?.handleApplicationLifecycle(note)
         }
         // Only legacy releases wrote a rolling buffer to disk.
         do { try SegmentStore.clearAbandoned() } catch { self.error = "Could not clear old buffer: \(error.localizedDescription)"; return }
@@ -639,7 +652,7 @@ final class ReplayModel: ObservableObject {
 
     // Called by the audio watchdog. Only an explicit enable may trigger a permission prompt.
     func checkScreenReplay(now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
-        guard screenEnabled, isRunning, !sleeping, screenReplay == nil,
+        guard screenEnabled, isRunning, !sleeping, !isClearingCache, screenReplay == nil,
               screenState != .starting, now >= nextScreenCheck else { return }
         if !canPromptForScreen && !hasScreenAccess() {
             if screenState != .needsAccess { screenState = .needsAccess }
@@ -663,7 +676,8 @@ final class ReplayModel: ObservableObject {
         Task { @MainActor [weak self] in
             guard let self, self.screenGeneration == token else { return }
             do {
-                let next = try ScreenReplay(minutes: self.minutes) { [weak self] error in
+                let excluded = ScreenExclusions.normalizedBundleIDs(self.excludedApps)
+                let next = try ScreenReplay(minutes: self.minutes, excludedBundleIDs: excluded) { [weak self] error in
                     DispatchQueue.main.async {
                         guard let self, self.screenGeneration == token else { return }
                         self.screenCaptureFailed(error)
@@ -683,6 +697,136 @@ final class ReplayModel: ObservableObject {
         }
     }
 
+    private func handleApplicationLifecycle(_ notification: Notification) {
+        guard screenReplay != nil, !excludedApps.isEmpty else { return }
+        let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+        guard let changedID = ScreenExclusions.normalized(app?.bundleIdentifier),
+              ScreenExclusions.normalizedBundleIDs(excludedApps).contains(changedID) else { return }
+        applyScreenExclusions()
+    }
+
+    func addExcludedApp(_ app: ExcludedApp) {
+        guard ScreenExclusions.normalized(app.bundleIdentifier) != nil else { return }
+        if !excludedApps.contains(where: { $0.id == app.id }) {
+            excludedApps.append(app)
+        }
+        ScreenExclusions.save(excludedApps)
+        excludedApps = ScreenExclusions.load()
+        applyScreenExclusions()
+    }
+
+    func removeExcludedApp(_ app: ExcludedApp) {
+        excludedApps.removeAll { $0.id == app.id }
+        ScreenExclusions.save(excludedApps)
+        applyScreenExclusions()
+    }
+
+    func applyScreenExclusions() {
+        guard let active = screenReplay else { return }
+        let token = screenGeneration
+        let ids = ScreenExclusions.normalizedBundleIDs(excludedApps)
+        Task { @MainActor [weak self] in
+            guard let self, self.screenGeneration == token, self.screenReplay === active else { return }
+            do {
+                try await self.updateScreenExclusions(active, ids)
+            } catch {
+                guard self.screenGeneration == token, self.screenReplay === active else { return }
+                let ns = error as NSError
+                let finalError: Error
+                if error is ScreenReplayError || (ns.domain == SCStreamErrorDomain && ns.code == SCStreamError.Code.userDeclined.rawValue) {
+                    finalError = error
+                } else {
+                    finalError = ScreenReplayError.exclusionUnavailable(error.localizedDescription)
+                }
+                self.screenCaptureFailed(finalError)
+            }
+        }
+    }
+
+    func retryScreenReplay() {
+        guard screenEnabled else { return }
+        screenRetryDelay = 2
+        nextScreenCheck = 0
+        if case .paused = screenState { screenState = .off }
+        else if case .unavailable = screenState { screenState = .off }
+        checkScreenReplay()
+    }
+
+    func refreshStorageUsage() {
+        guard !isMeasuringStorage else { return }
+        isMeasuringStorage = true
+        let screenRoot = ScreenReplay.storageRoot
+        let activeDir = screenReplay?.sessionDirectory
+        let clipsDir = clipsDirectory
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let measured = StorageUsage.measure(screenRoot: screenRoot, activeScreenDirectory: activeDir, clipsDirectory: clipsDir)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.storageUsage = measured
+                self.isMeasuringStorage = false
+            }
+        }
+    }
+
+    func clearScreenCache() {
+        guard !isSaving, !isFreezing, !isClearingCache else { return }
+        isClearingCache = true
+        settingsNotice = nil
+        nextScreenCheck = .infinity
+        let restartScreen = isRunning && screenEnabled && screenReplay != nil
+        var toStop: [ScreenReplay] = []
+        if let active = screenReplay {
+            screenGeneration &+= 1
+            screenReplay = nil
+            coverage = []
+            screenState = .off
+            toStop.append(active)
+            if screenOnly {
+                availableSeconds = 0
+                history = nil
+            }
+        }
+        if let frozen = frozenScreen {
+            frozenScreen = nil
+            toStop.append(frozen)
+            if screenOnly {
+                hasFrozenHistory = false
+                availableSeconds = 0
+                history = nil
+            }
+        }
+        if let prev = previous, let prevScreen = prev.screen {
+            toStop.append(prevScreen)
+            if prev.engine != nil {
+                previous = History(engine: prev.engine, end: prev.end, screen: nil, seconds: prev.seconds)
+            } else {
+                previous = nil
+            }
+        }
+        refreshTimeline()
+        let screenRoot = ScreenReplay.storageRoot
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            for session in toStop { session.stopAndWait() }
+            var failure: String?
+            do {
+                _ = try StorageUsage.clearScreenCache(screenRoot: screenRoot)
+            } catch {
+                failure = "Could not clear screen cache: \(error.localizedDescription)"
+            }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.isClearingCache = false
+                if let failure { self.settingsNotice = failure }
+                if restartScreen, self.isRunning, self.screenEnabled, self.screenReplay == nil {
+                    self.screenRetryDelay = 2
+                    self.nextScreenCheck = 0
+                    self.checkScreenReplay()
+                }
+                self.refreshStorageUsage()
+            }
+        }
+    }
+
     private func screenCaptureFailed(_ error: Error) {
         let failure = error as NSError
         if failure.domain == SCStreamErrorDomain && failure.code == SCStreamError.Code.userStopped.rawValue {
@@ -694,6 +838,16 @@ final class ReplayModel: ObservableObject {
         screenReplay = nil
         coverage = []
         previous?.stop()
+        if let screenError = error as? ScreenReplayError {
+            if screenOnly && isRunning {
+                status = .paused
+                availableSeconds = 0
+                history = nil
+            }
+            screenState = .paused(screenError.localizedDescription)
+            nextScreenCheck = .infinity
+            return
+        }
         if screenOnly && isRunning {
             status = .reconnecting
             availableSeconds = 0
@@ -929,5 +1083,7 @@ final class ReplayModel: ObservableObject {
         stop()
         if let observer { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
         if let wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver) }
+        if let launchObserver { NSWorkspace.shared.notificationCenter.removeObserver(launchObserver) }
+        if let terminateObserver { NSWorkspace.shared.notificationCenter.removeObserver(terminateObserver) }
     }
 }

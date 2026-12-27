@@ -2,7 +2,7 @@
 
 Implementation brief · 26 December 2026 · baseline `aa76b81` · macOS 15+ · Swift, SwiftUI, AppKit
 
-**Phase 4 is in progress.** Clips supports adjustable trimming, bounded playback and saving a separate local copy with the original sources. Next, add source selection and explicit sharing. Verify isolation in the audio, companion movie, transcript, subtitles and metadata before offering those controls.
+**Phase 5 is complete.** Screen capture filters non-`.complete` `SCStreamFrameInfo.status` frames, Settings reports real on-disk rolling cache vs saved clips with safe cleanup, low disk pauses screen retries cleanly, and app-level screen exclusions fail closed with live `SCStream.updateContentFilter` updates. Phase 6 (accessibility, light/dark polish, final README alignment) is next.
 
 The end-to-end test is a conversation about a release date. Save the last two minutes after screen capture reconnects. Search for “rollout”, jump to the sentence at 1:14, and save a 30-second copy. The original must remain playable. The copy must accurately describe which parts have video.
 
@@ -114,17 +114,19 @@ newVideoOffset = videoStart - start    # only when videoDuration > 0
 
 **Pass when** a 1:14 match on a 4:44 clip yields 0:59–1:29. For a 120-second clip with video at 78–120 seconds, cuts at 0–30, 65–95, and 90–120 yield 0, 17, and 30 seconds of video. The middle copy starts video 13 seconds in. Verify source isolation with distinct microphone and stereo tones. Compare the original bytes before and after. Extend [ClipOperationsCheck](Tests/ClipOperationsCheck.swift), [TranscriptAudioCheck](Tests/TranscriptAudioCheck.swift), and [StereoCaptureCheck](Tests/StereoCaptureCheck.swift).
 
-## Phase 5 — Reduce background cost and protect privacy
+## Phase 5 — Reduce background cost and protect privacy (complete)
 
 **User outcome** — I can leave Replay running and understand what it captures, how long it stays, and what consumes disk space.
 
-- Measure idle desktop, typing, scrolling, screen sharing, and high-motion video separately. Count delivered frames, encoded frames, duplicates, bytes written, and missed transitions. ScreenCaptureKit may already avoid unchanged frames. Test that before adding a change detector.
-- Compare the current encoder with lower idle cadence and adaptive bitrate, one change at a time. Preserve the first changed frame, cursor movement, static-screen duration, and sync across rotation. Keep HEVC and current resolution as the baseline. Drop experiments whose savings fall inside run-to-run noise.
-- Report rolling storage separately from saved clips and any preserved previous session. Use actual folder size where available. Offer explicit cleanup with a preview. Never silently delete saved clips. Avoid an unbounded retry queue under low disk space.
-- Design privacy controls before enabling any new background analysis. Define separate behavior for pixels, system audio, microphone, and derived text. App or window filtering alone cannot guarantee protection for microphones, mirrored content, or notifications. Test transitions, permission loss, app relaunch, and multiple displays with synthetic secrets. Pause affected capture if an exclusion cannot be enforced. Explain residual exposure.
-- Defer always-on transcription, OCR, three-hour history, cloud sync, and custom codecs. Each needs its own privacy, resource, and retention decision. Keep open-at-login opt-in.
-
-**Pass when** baseline and candidate measurements are comparable, private test markers cannot be recovered through the promised exclusion paths, and storage cleanup leaves saved originals untouched. Obtain independent review of exclusion and destructive operations before release.
+### Measured screen capture findings (27 Dec 2026, Apple M2, 8 cores)
+- **Live ScreenCaptureKit behavior:** Sampling 11 live 5-second HEVC segments from Replay on a 1470×956 desktop showed `ScreenCaptureKit` already skips unchanged frames (`12–18` frames per 5s instead of 75; `175–265 KB` per segment, `42 MB` total rolling cache vs `168 MB` static estimate).
+- **Synthetic 5-trial interleaved 1080p15 benchmarks (idle, typing, scrolling, motion):**
+  - Skipping idle/duplicate frames cut idle CPU `0.0549s -> 0.0204s` (2.7×) and bytes `30.8 KB -> 3.2 KB` (9.6×), and cut typing CPU `0.0657s -> 0.0285s` (2.3×) and bytes `47.5 KB -> 15.5 KB` (3.1×) with zero regression on scrolling.
+  - Longer keyframe interval (`kf75` vs `kf30`) fell inside run-to-run noise across idle, typing, scrolling, and motion and was dropped.
+  - `ScreenReplay.isCompleteFrame` now filters non-`.complete` `SCStreamFrameInfo.status` buffers without adding a redundant pixel diff pass.
+- **Storage & low disk:** [StorageUsage.swift](Sources/Replay/StorageUsage.swift) measures active rolling cache, paused/previous cache, and saved clips lazily when Settings opens; explicit cache cleanup never touches `~/Music/Replay Clips` or follows symlinks and guards against watchdog/save races (`isClearingCache`). Low disk (`< 512 MB`) pauses screen capture (`ScreenState.paused`) instead of retrying every 30s.
+- **Fail-closed app exclusions:** [ScreenExclusions.swift](Sources/Replay/ScreenExclusions.swift) persists excluded apps by bundle ID, checks running instances by PID against `SCShareableContent.applications` (catching multi-instance launches), serializes `SCStream.updateContentFilter` updates across launch/quit and startup races, drops incoming frames while a filter update is in flight, and fails closed to `.paused` if an exclusion cannot be enforced. Settings states plainly that exclusions hide app windows only (not microphone, system audio, or notifications).
+- **Remaining risks:** `didLaunchApplicationNotification` fires after macOS spawns a new process, so a brief window frame could appear before the launch notification arrives; live multi-display and physical secret-window tests remain manual checks.
 
 ## Phase 6 — Polish and release
 

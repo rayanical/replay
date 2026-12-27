@@ -31,13 +31,13 @@ clang -O2 -std=c11 -I Sources/RealtimeCore/include Tests/RealtimeCaptureCheck.c 
 "$bin_dir/realtime"
 swiftc -O -parse-as-library -I "$build_dir/Modules" -I .build/checkouts/FluidAudio/Sources/MachTaskSelfWrapper/include Sources/Replay/Transcription.swift Sources/Replay/Captions.swift Tests/TranscriptAudioCheck.swift -Xlinker -filelist -Xlinker "$bin_dir/asr-objects" -lc++ -o "$bin_dir/transcript-audio"
 "$bin_dir/transcript-audio"
-swiftc -O -D REPLAY_TESTING -parse-as-library Sources/Replay/ScreenReplay.swift Tests/ScreenReplayCheck.swift -o "$bin_dir/screen-replay"
+swiftc -O -D REPLAY_TESTING -parse-as-library Sources/Replay/ScreenExclusions.swift Sources/Replay/ScreenReplay.swift Tests/ScreenReplayCheck.swift -o "$bin_dir/screen-replay"
 "$bin_dir/screen-replay"
 "$bin_dir/screen-replay" --shifted
 "$bin_dir/screen-replay" --freeze
 # Exercise the real UI model and playback controller in isolated test processes.
 clang -O2 -I Sources/SemanticCore/include -c Sources/SemanticCore/SemanticCore.c -o "$bin_dir/semantic.o"
-for check in DurationSettingsCheck PlaybackSeekCheck ScreenSaveIntegrationCheck SearchOverlayCheck; do
+for check in DurationSettingsCheck PlaybackSeekCheck PrivacyStorageCheck ScreenSaveIntegrationCheck SearchOverlayCheck; do
     swiftc -O -D REPLAY_RENDER -D REPLAY_TESTING -I "$build_dir/Modules" \
         -I .build/checkouts/FluidAudio/Sources/MachTaskSelfWrapper/include -I Sources/RealtimeCore/include -I "$flac_dir" \
         -I "$build_dir/SemanticCore.build" Sources/Replay/*.swift "Tests/$check.swift" "$bin_dir/semantic.o" "$bin_dir/realtime.o" "${flac_objects[@]}" \
