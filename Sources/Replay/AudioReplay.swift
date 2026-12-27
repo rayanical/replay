@@ -82,7 +82,9 @@ struct ReplayMenu: View {
                 }
                 track("Audio", enabled: model.audioEnabled, color: .blue, ranges: model.screenOnly ? [] : model.timeline.map { [$0.audio] } ?? [], set: model.setAudioEnabled)
                 track("Screen", enabled: model.screenEnabled, color: .green, ranges: model.timeline?.video ?? [], set: model.setScreenEnabled)
-                Text(coverageLabel).font(.callout).lineLimit(1).minimumScaleFactor(0.8)
+                if !model.audioEnabled && !model.screenEnabled && !model.hasFrozenHistory {
+                    Text("Enable Audio or Screen to record").font(.caption).foregroundStyle(.secondary)
+                }
             }
             HStack(spacing: 7) {
                 ForEach([30, 120, 300], id: \.self) { seconds in
@@ -157,13 +159,6 @@ struct ReplayMenu: View {
             }.font(.subheadline)
         }
     }
-    private var coverageLabel: String {
-        if !model.audioEnabled && !model.screenEnabled && !model.hasFrozenHistory { return "Enable Audio or Screen to record" }
-        if model.screenOnly { return model.selectedDuration > 0 ? "Screen only" : "Waiting for screen history…" }
-        guard model.availableSeconds > 0 else { return "No history available yet" }
-        return model.timeline?.coverageLabel ?? "Checking available history…"
-    }
-
     private func track(_ name: String, enabled: Bool, color: Color, ranges: [Range<Double>], set: @escaping (Bool) -> Void) -> some View {
         let locked = model.isFreezing && name == "Audio"
         let preview = hoveredTrack == name && !locked

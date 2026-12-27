@@ -54,13 +54,6 @@ struct ReplayTimeline {
         return missing <= 0.001 || (missing < 0.5 && missing < audioLength * 0.1)
     }
 
-    var coverageLabel: String {
-        guard let video else { return "Checking screen…" }
-        guard !video.isEmpty else { return "Audio only" }
-        if hasFullVideo { return "Audio + screen" }
-        return "Partial screen coverage"
-    }
-
     var summary: String {
         let seconds = Int(min(available, Double(requested)))
         let label = timeLabel(seconds) + " audio"
