@@ -81,6 +81,29 @@ import Darwin
      }
      for _ in 0..<100 where ClipLibrary.shared.clips.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
      precondition(ClipLibrary.shared.clips.contains { $0.url == saved }, "Latest clip and library must use the same URL")
+     let library = ClipLibrary.shared
+     let review = library.clips.first { $0.url == saved }!
+     library.seek(review, to: 74)
+     library.setPlaybackVolumeForTest(0)
+     for _ in 0..<250 where library.player.currentItem?.status != .readyToPlay { try await Task.sleep(for: .milliseconds(20)) }
+     guard let composition = library.player.currentItem?.asset as? AVComposition else { fatalError("No synchronized player") }
+     let sound = try await composition.loadTracks(withMediaType: .audio)
+     let picture = try await composition.loadTracks(withMediaType: .video)
+     precondition(sound.count == 1 && picture.count == 1)
+     let decoded = try await AVAssetImageGenerator(asset: composition).image(at: CMTime(seconds: 80, preferredTimescale: 600))
+     precondition(decoded.image.width == 320)
+     for running in [false, true] {
+       if running { library.togglePlayback(review) }
+       for second in [74.0, 80, 74] {
+         library.seek(review, to: second)
+         for _ in 0..<100 where abs(library.player.currentTime().seconds - second) > 0.1 { try await Task.sleep(for: .milliseconds(10)) }
+         precondition(abs(library.player.currentTime().seconds - second) < 0.15)
+         precondition((library.playing != nil) == running)
+         if second == 74 { precondition(library.screenTime == nil) }
+         else { precondition(abs((library.screenTime ?? -1) - 2) < 0.15) }
+       }
+     }
+     library.stopPlayback()
      let frame = try await AVAssetImageGenerator(asset: asset).image(at: CMTime(seconds: 2, preferredTimescale: 600))
      precondition(frame.image.width == 320)
      model.setAudioEnabled(false)
@@ -98,6 +121,23 @@ import Darwin
            abs(try await movie.load(.duration).seconds - 30) < 0.05 else { fatalError("Invalid silent movie") }
      for _ in 0..<100 where !ClipLibrary.shared.clips.contains(where: { $0.url == silent }) { try await Task.sleep(for: .milliseconds(20)) }
      precondition(ClipLibrary.shared.clips.count == 2 && ClipLibrary.shared.clips.contains { $0.url == silent })
+     let silentClip = library.clips.first { $0.url == silent }!
+     precondition(ClipFilter.screen.includes(silentClip) && !ClipFilter.audio.includes(silentClip))
+     library.seek(silentClip, to: 5)
+     for _ in 0..<250 where library.player.currentItem?.status != .readyToPlay { try await Task.sleep(for: .milliseconds(20)) }
+     precondition(library.screenTime == 5 && library.player.currentItem?.status == .readyToPlay)
+     library.stopPlayback()
+     try FileManager.default.removeItem(at: CaptionFiles.timingURL(for: saved))
+     let untimed = await ReviewMedia.load(review)
+     precondition(untimed.screen == nil)
+     try CaptionFiles.writeTiming(timing, for: saved)
+     try FileManager.default.removeItem(at: review.movieURL)
+     let missing = await ReviewMedia.load(review)
+     precondition(missing.screen == nil)
+     library.refresh()
+     for _ in 0..<100 where library.refreshing { try await Task.sleep(for: .milliseconds(20)) }
+     let changed = library.clips.first { $0.url == saved }!
+     precondition(changed.revision != review.revision && !changed.hasScreen)
      model.setScreenEnabled(false)
      precondition(!model.isRunning && model.hasFrozenHistory && !model.screenEnabled && !model.audioEnabled)
      model.discardPrevious()

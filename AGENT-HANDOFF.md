@@ -2,7 +2,7 @@
 
 Implementation brief · 26 December 2026 · baseline `aa76b81` · macOS 15+ · Swift, SwiftUI, AppKit
 
-**Phase 1 is complete. Start with Phase 2.** The menu previews recoverable history and opens the latest save. The next milestone is synchronized review in the library.
+**Phases 1 and 2 are complete. Start with Phase 3.** The library plays synchronized clips. Next, make it easier to compare search results and return to a specific passage.
 
 The end-to-end test is a conversation about a release date. Save the last two minutes after screen capture reconnects. Search for “rollout”, jump to the sentence at 1:14, and save a 30-second copy. The original must remain playable. The copy must accurately describe which parts have video.
 
@@ -12,7 +12,7 @@ This document supersedes the delivery order in [the November roadmap](ROADMAP.md
 
 1. Read the repo instructions and check `git status --short` and `git log -1 --oneline`. Preserve unrelated changes. Compare newer commits with this baseline.
 2. Run the [verification workflow](#verification-and-delivery) on the baseline. Reproduce the target scenario with synthetic data. Capture the current native UI at its actual size.
-3. Write a failing check for the first missing behavior. For Phase 2, reuse the Phase 1 reconnect fixture and verify playback across the 1:18 boundary.
+3. Write a failing check for the first missing behavior. For Phase 3, start with the “rollout” search and keyboard focus checks.
 4. Implement the smallest working path from capture through save and playback. Keep capture running during export. Verify the saved files independently of UI success messages.
 5. Review the rendered result and failure states. Commit each verified phase separately. Record measurements, unresolved risks, and the next step. Keep temporary renders, logs, and recordings out of Git.
 
@@ -25,7 +25,7 @@ All Swift filenames below resolve under [Sources/Replay](Sources/Replay/) unless
 | Menu and settings | [AudioReplay.swift](Sources/Replay/AudioReplay.swift) hosts the menu. [ReplayModel.swift](Sources/Replay/ReplayModel.swift) owns recording, frozen history, settings, and export. [GlobalShortcut.swift](Sources/Replay/GlobalShortcut.swift) handles keyboard commands. |
 | Audio | [CaptureEngine.swift](Sources/Replay/CaptureEngine.swift) coordinates synchronized input and independent-clock fallback. [HybridBuffer.swift](Sources/Replay/HybridBuffer.swift) retains history across mode switches. [SegmentStore.swift](Sources/Replay/SegmentStore.swift) copies encoded AAC packets for eligible saves. [LosslessBuffer.swift](Sources/Replay/LosslessBuffer.swift) stores FLAC or PCM blocks. |
 | Screen | [ScreenReplay.swift](Sources/Replay/ScreenReplay.swift) records the main display to temporary HEVC segments, up to 1080p at 15 fps. Five-second rotations, hard-linked snapshots, and passthrough export keep saving inexpensive. Audio comes from the existing recorder. |
-| Library | [ClipLibrary.swift](Sources/Replay/ClipLibrary.swift) manages cached discovery, playback, per-clip work, rename, and Trash. [ClipLibraryView.swift](Sources/Replay/ClipLibraryView.swift) presents the list, inspector, and transcript sheet. [ClipOperations.swift](Sources/Replay/ClipOperations.swift) creates stereo copies. |
+| Library | [ClipLibrary.swift](Sources/Replay/ClipLibrary.swift) manages cached discovery, playback, per-clip work, rename, and Trash. [ClipLibraryView.swift](Sources/Replay/ClipLibraryView.swift) presents filters, the clip list, the player, and the transcript. [ReviewMedia.swift](Sources/Replay/ReviewMedia.swift) assembles the playback timeline and generates previews. [ClipOperations.swift](Sources/Replay/ClipOperations.swift) creates stereo copies. |
 | Retrieval | [SearchOverlay.swift](Sources/Replay/SearchOverlay.swift) plays timestamped results. [Transcription.swift](Sources/Replay/Transcription.swift) contains source-labelled transcripts, timed words, and literal matching. [SemanticSearch.swift](Sources/Replay/SemanticSearch.swift) adds optional local related results. [ClipTitles.swift](Sources/Replay/ClipTitles.swift) separates titles from filenames. [Captions.swift](Sources/Replay/Captions.swift) aligns subtitles with trimmed video. |
 
 ### Preserve these decisions
@@ -63,17 +63,19 @@ Extend [DurationSettingsCheck](Tests/DurationSettingsCheck.swift), [ScreenSaveIn
 
 The existing watchdog checks once per second. Stalled audio detection is around four seconds with a ten-second resume-gap limit. Screen retries back off from two to thirty seconds. Missing permission is checked quietly every two seconds. Retain these safeguards unless real-device evidence supports a change.
 
-## Phase 2 — Make clips immediately reviewable
+## Phase 2 — Make clips immediately reviewable (complete)
 
 **User outcome** — Opening the latest clip takes me straight to playback, with audio, screen, and transcript in sync.
 
-1. Reuse the library controller and selection. Add a collapsible sidebar, clip list, and detail area. Start with **All clips**, **Today**, **Yesterday**, **Audio only**, and **With screen**. Defer favorites and collections until their identity survives file operations. Collapse the sidebar first on narrow windows.
+1. Use the existing library selection. Put filters across the top, the clip list on the left, and playback and transcript on the right. Start with **All clips**, **Today**, **Yesterday**, **Audio only**, and **With screen**. Defer favorites and collections until their identity survives file operations.
 2. Show title, capture date, duration, and available media in each row. Give loading, empty library, no matches, and per-clip failures distinct messages. Keep rename, reveal, retry, stereo copy, and Trash discoverable.
 3. Give one player authority over time and audio. Use the full audio timeline. Map screen time through `ScreenCaptionTiming.audioOffset`. Before or after the video range, show “Audio only” instead of a stale frame. Never play both audio tracks at once.
 4. Move transcript navigation next to playback. A sentence click seeks. Playback highlights the active sentence. Suspend automatic scrolling while the user reads elsewhere. Offer **Follow playback** to rejoin. Keep selection and playhead through refreshes.
 5. Generate real waveform summaries and thumbnails lazily, off the main thread, with bounded memory. Invalidate them when the source changes. Avoid new persistent copies of sensitive content by default.
 
 **Pass when** the 1:14 match shows audio only in the Phase 1 fixture. At 1:20 the video should be about two seconds in. Scrubbing across the boundary in either direction must work while playing and paused. Test missing video, absent timing metadata, an older H.264 clip, a changed file, and a failed transcript. Extend [PlaybackSeekCheck](Tests/PlaybackSeekCheck.swift) and the screen integration tests.
+
+The reconnect test decodes a frame at 1:20 and seeks between 1:14 and 1:20 in both playback states. A native window check also covered H.264, a corrupt transcript, and refresh during review. Clips without reliable timing use audio playback and offer **Open screen externally**. Preview data stays in memory. Verify manual scroll and **Follow playback** with a long transcript on a physical Mac.
 
 ## Phase 3 — Find the exact moment
 

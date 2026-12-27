@@ -11,17 +11,33 @@ import AppKit
         let output = try AVAudioFile(forWriting:url, settings:format.settings)
         let buffer = AVAudioPCMBuffer(pcmFormat:format, frameCapacity:48_000)!
         buffer.frameLength = 48_000
-        for _ in 0..<4 { try output.write(from:buffer) }
+        buffer.floatChannelData![0].update(repeating: 0, count: 48_000)
+        for second in 0..<4 {
+            buffer.floatChannelData![0][1000] = second == 2 ? 0.5 : 0
+            try output.write(from:buffer)
+        }
     }
     try createFixture()
     let clip = SavedClip(url:url, date:Date(), bytes:0, duration:4)
+    let peaks = try ReviewMedia.waveform(url)
+    precondition(peaks.count == 512 && peaks.firstIndex(of: 0.5) == 258 && peaks.max() == 0.5)
+    precondition(ClipFilter.audio.includes(clip) && !ClipFilter.screen.includes(clip))
+    let doc = TranscriptDocument(version: 1, engine: "test", created: Date(), segments: [
+        .init(source: "Computer", start: 0, end: 4, text: "First. Next?", timings: [
+            .init(start: 0, end: 1, text: "First."), .init(start: 2, end: 4, text: " Next?")
+        ])
+    ])
+    precondition(doc.reviewSentences.map(\.start) == [0, 2])
     let library = ClipLibrary.shared
     library.seek(clip, to:1.25)
     precondition(library.loaded == url && library.playing == nil && abs(library.playbackPosition - 1.25) < 0.05)
     library.setPlaybackVolumeForTest(0)
     library.togglePlayback(clip)
     precondition(library.playing == url)
-    RunLoop.main.run(until:Date().addingTimeInterval(0.5))
+    let deadline = Date().addingTimeInterval(5)
+    while library.playbackPosition <= 1.25 && Date() < deadline {
+        RunLoop.main.run(until: Date().addingTimeInterval(0.025))
+    }
     precondition(library.playbackPosition > 1.25, "playback timer did not update")
     library.togglePlayback(clip)
     let paused = library.playbackPosition

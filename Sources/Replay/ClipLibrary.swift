@@ -3,24 +3,49 @@ import AppKit
 import AVFoundation
 import SwiftUI
 
+enum ClipFilter: String, CaseIterable {
+    case all = "All clips", today = "Today", yesterday = "Yesterday", audio = "Audio only", screen = "With screen"
+
+    func includes(_ clip: SavedClip) -> Bool {
+        switch self {
+        case .all: return true
+        case .today: return Calendar.current.isDateInToday(clip.date)
+        case .yesterday: return Calendar.current.isDateInYesterday(clip.date)
+        case .audio: return !clip.hasScreen
+        case .screen: return clip.hasScreen
+        }
+    }
+}
+
 struct SavedClip: Identifiable, Equatable {
     let url: URL
     let date: Date
     let bytes: Int64
     let duration: TimeInterval
     var displayTitle: String? = nil
+    var revision = UUID()
+    var hasCompanion = false
+    var hasScreen: Bool { screenOnly || hasCompanion }
+    var unreadableTranscript = false
+    var movieURL: URL { screenOnly ? url : url.appendingPathExtension("mov") }
     var screenOnly: Bool { url.pathExtension == "mov" }
     var id: URL { url }
     var title: String { displayTitle ?? url.deletingPathExtension().lastPathComponent }
 }
 
-final class ClipLibrary: NSObject, ObservableObject, AVAudioPlayerDelegate, NSWindowDelegate {
+final class ClipLibrary: NSObject, ObservableObject, NSWindowDelegate {
     static let shared = ClipLibrary()
     @Published private(set) var clips: [SavedClip] = []
     @Published var selected: URL?
     @Published private(set) var playing: URL?
     @Published private(set) var loaded: URL?
-    @Published private(set) var playbackPosition: TimeInterval = 0
+    // Playhead ticks should redraw only the player and transcript, not rerun library search.
+    @Observable fileprivate final class Playhead { var seconds: TimeInterval = 0 }
+    private let playhead = Playhead()
+    private(set) var playbackPosition: TimeInterval {
+        get { playhead.seconds }
+        set { playhead.seconds = newValue }
+    }
     @Published private(set) var transcribing: Set<URL> = []
     @Published private(set) var stereoExports: Set<URL> = []
     struct ClipIssue {
@@ -35,9 +60,7 @@ final class ClipLibrary: NSObject, ObservableObject, AVAudioPlayerDelegate, NSWi
     @Published var clipErrors: [URL: ClipIssue] = [:]
     @Published var error: String?
     @Published var message: String?
-    @Published var transcript: TranscriptDocument?
     @Published private(set) var transcriptStatus: [URL: String] = [:]
-    @Published var transcriptClip: URL?
     @Published private(set) var transcriptIndex: [URL: TranscriptDocument] = [:]
     private(set) var exactSearchIndex: [URL: Set<UInt32>] = [:]
     @Published private(set) var transcriptionQueue: [URL] = []
@@ -46,8 +69,29 @@ final class ClipLibrary: NSObject, ObservableObject, AVAudioPlayerDelegate, NSWi
     private var titleTask: Task<Void, Never>?
     private var activeAutomaticURL: URL?
     private let automaticQueueKey = "pendingAutomaticTranscriptions"
-    private var player: AVAudioPlayer?
-    private var playbackTimer: Timer?
+    let player = AVPlayer()
+    @Published private(set) var screenRange: Range<Double>?
+    @Published private(set) var refreshing = false
+    @Published var filter = ClipFilter.all
+    private var mediaRevision: UUID?
+    private var preparation: Task<Void, Never>?
+    private var statusObservation: NSKeyValueObservation?
+    private var notifications: [NSObjectProtocol] = []
+    private var timeObserver: Any?
+    private var seeking = false
+
+    override init() {
+        super.init()
+        timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 15), queue: .main) { [weak self] time in
+            guard let self, !self.seeking, self.playing != nil, time.isNumeric, self.player.rate > 0 else { return }
+            self.playbackPosition = time.seconds
+        }
+    }
+
+    deinit {
+        if let timeObserver { player.removeTimeObserver(timeObserver) }
+        clearItem()
+    }
     private var window: NSWindow?
     private var refreshGeneration = 0
     private var refreshTask: Task<Void, Never>?
@@ -65,6 +109,8 @@ final class ClipLibrary: NSObject, ObservableObject, AVAudioPlayerDelegate, NSWi
         }
     }
     private struct CachedClip {
+        let movie: FileStamp?
+        let timing: FileStamp?
         let audio: FileStamp
         let transcript: FileStamp?
         let title: FileStamp?
@@ -78,25 +124,31 @@ final class ClipLibrary: NSObject, ObservableObject, AVAudioPlayerDelegate, NSWi
     @Published var searchText = ""
     func open(selecting url: URL? = nil) {
         if let url {
+            filter = .all
             searchText = ""
             selected = url
         }
         refresh()
         if window == nil {
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 490), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 720), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
             window.delegate = self
-            window.title = "Your Clips"; window.minSize = NSSize(width: 580, height: 390); window.isReleasedWhenClosed = false
+            window.title = "Your Clips"; window.minSize = NSSize(width: 760, height: 540); window.isReleasedWhenClosed = false
             window.contentView = NSHostingView(rootView: ClipLibraryView(library: self))
             window.center(); self.window = window
         }
         NSApp.activate(ignoringOtherApps: true); window?.makeKeyAndOrderFront(nil)
     }
-    func windowWillClose(_ notification: Notification) { stopPlayback() }
+    func windowWillClose(_ notification: Notification) {
+        stopPlayback()
+        window?.contentView = nil
+        window = nil
+    }
     func openFolder() {
         do { try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true); NSWorkspace.shared.open(directory) }
         catch { self.error = "Could not open clips folder: \(error.localizedDescription)" }
     }
     func refresh() {
+        refreshing = true
         refreshGeneration += 1; let generation = refreshGeneration; let directory = directory
         refreshTask?.cancel()
         let cache = refreshCache
@@ -133,6 +185,11 @@ final class ClipLibrary: NSObject, ObservableObject, AVAudioPlayerDelegate, NSWi
                     trigrams = document.flatMap(TranscriptSearch.trigrams)
                 }
                 var clip = base
+                let movie = FileStamp.read(clip.movieURL)
+                let timing = FileStamp.read(CaptionFiles.timingURL(for: url))
+                clip.hasCompanion = !clip.screenOnly && movie != nil
+                clip.unreadableTranscript = transcript != nil && document == nil
+                if previous?.movie != movie || previous?.timing != timing { clip.revision = UUID() }
                 if let previous, previous.title == title, previous.transcript == transcript {
                     clip.displayTitle = previous.clip.displayTitle
                 } else {
@@ -141,98 +198,146 @@ final class ClipLibrary: NSObject, ObservableObject, AVAudioPlayerDelegate, NSWi
                         clip.displayTitle = ClipTitles.fallback(for: document)
                     }
                 }
-                nextCache[url] = CachedClip(audio: audio, transcript: transcript, title: title, clip: clip, document: document, trigrams: trigrams)
+                nextCache[url] = CachedClip(movie: movie, timing: timing, audio: audio, transcript: transcript, title: title, clip: clip, document: document, trigrams: trigrams)
             }
             let result = urls.compactMap { nextCache[$0]?.clip }.sorted { $0.date > $1.date }
             let transcripts = nextCache.compactMapValues(\.document)
             let index = nextCache.compactMapValues(\.trigrams)
             await MainActor.run { [weak self, nextCache] in
                 guard let self, self.refreshGeneration == generation else { return }
+                self.refreshing = false
                 self.refreshCache = nextCache
                 self.clips = result
                 self.exactSearchIndex = index
                 self.transcriptIndex = transcripts
                 if let selected = self.selected, !result.contains(where: { $0.url == selected }) {
+                    self.stopPlayback()
                     self.selected = nil
                 }
             }
         }
     }
 
-    private func loadPlayer(_ clip: SavedClip) throws -> AVAudioPlayer {
-        if loaded == clip.url, let player { return player }
+    var screenTime: Double? {
+        guard let screenRange, screenRange.contains(playbackPosition) else { return nil }
+        return playbackPosition - screenRange.lowerBound
+    }
+
+    func prepare(_ clip: SavedClip) {
+        guard loaded != clip.url || mediaRevision != clip.revision else { return }
+        let resume = loaded == clip.url && playing != nil
+        let position = loaded == clip.url ? min(playbackPosition, clip.duration) : 0
         stopPlayback()
-        let next = try AVAudioPlayer(contentsOf: clip.url)
-        next.delegate = self
-        player = next; loaded = clip.url; playbackPosition = 0
-        return next
+        loaded = clip.url
+        mediaRevision = clip.revision
+        playbackPosition = position
+        if resume { playing = clip.url }
+        preparation = Task { @MainActor [weak self] in
+            let media = await ReviewMedia.load(clip)
+            guard !Task.isCancelled, let self else { return }
+            self.install(media, for: clip)
+        }
     }
-    func togglePlayback(_ clip: SavedClip) {
-        if clip.screenOnly { NSWorkspace.shared.open(clip.url); return }
-        do {
-            let current = try loadPlayer(clip)
-            if case .playback = clipErrors[clip.url]?.retry { clipErrors[clip.url] = nil }
-            selected = clip.url
-            if current.isPlaying {
-                current.pause(); playbackTimer?.invalidate(); playbackTimer = nil
-                playbackPosition = current.currentTime; playing = nil
-            } else {
-                if current.currentTime >= current.duration { current.currentTime = 0 }
-                try startPlayback(current, clip: clip)
+
+    private func install(_ media: ReviewMedia, for clip: SavedClip) {
+        screenRange = media.screen
+        let item = AVPlayerItem(asset: media.asset)
+        player.replaceCurrentItem(with: item)
+        statusObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
+            DispatchQueue.main.async {
+                guard let self, self.player.currentItem === item else { return }
+                switch item.status {
+                case .readyToPlay:
+                    self.movePlayer()
+                case .failed:
+                    self.playbackFailed(clip)
+                default: break
+                }
             }
-        } catch { self.clipErrors[clip.url] = ClipIssue(message: "Could not play clip: \(error.localizedDescription)", retry: .playback(nil)) }
+        }
+        for name in [AVPlayerItem.didPlayToEndTimeNotification, AVPlayerItem.failedToPlayToEndTimeNotification] {
+            notifications.append(NotificationCenter.default.addObserver(forName: name, object: item, queue: .main) { [weak self] note in
+                guard let self, self.player.currentItem === item else { return }
+                if note.name == AVPlayerItem.failedToPlayToEndTimeNotification {
+                    self.playbackFailed(clip)
+                } else {
+                    self.playing = nil
+                    self.playbackPosition = clip.duration
+                }
+            })
+        }
     }
-    private func startPlayback(_ current: AVAudioPlayer, clip: SavedClip) throws {
-        guard current.play() else { throw ReplayError.message("Playback could not start") }
-        playing = clip.url
-        playbackPosition = current.currentTime
-        playbackTimer?.invalidate()
-        playbackTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self, weak current] timer in
-            guard let self, let current, self.player === current else { timer.invalidate(); return }
-            self.playbackPosition = current.currentTime
+
+    private func playbackFailed(_ clip: SavedClip) {
+        if screenRange != nil && !clip.screenOnly {
+            clearItem()
+            install(ReviewMedia(asset: AVURLAsset(url: clip.url), screen: nil), for: clip)
+        } else {
+            let time = playbackPosition
+            stopPlayback()
+            clipErrors[clip.url] = ClipIssue(message: "Could not play this clip.", retry: .playback(time))
+        }
+    }
+
+    private func movePlayer() {
+        guard let item = player.currentItem, item.status == .readyToPlay else { return }
+        seeking = true
+        let target = CMTime(seconds: playbackPosition, preferredTimescale: 48000)
+        player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
+            DispatchQueue.main.async {
+                guard finished, let self, self.player.currentItem === item else { return }
+                self.seeking = false
+                if self.playing != nil { self.player.play() }
+            }
+        }
+    }
+
+    func togglePlayback(_ clip: SavedClip) {
+        selected = clip.url
+        prepare(clip)
+        if playing != nil {
+            player.pause()
+            playing = nil
+        } else {
+            if case .playback = clipErrors[clip.url]?.retry { clipErrors[clip.url] = nil }
+            playing = clip.url
+            if playbackPosition >= clip.duration { seek(clip, to: 0) }
+            else if player.currentItem?.status == .readyToPlay && !seeking { player.play() }
         }
     }
 
     func playMoment(_ clip: SavedClip, at seconds: TimeInterval) {
-        open()
-        selected = clip.url
-        showTranscript(clip)
-        do {
-            let current = try loadPlayer(clip)
-            if case .playback = clipErrors[clip.url]?.retry { clipErrors[clip.url] = nil }
-            current.currentTime = min(max(0, seconds), max(0, current.duration - 0.05))
-            try startPlayback(current, clip: clip)
-        } catch {
-            self.clipErrors[clip.url] = ClipIssue(message: "Could not play this moment: \(error.localizedDescription)", retry: .playback(seconds))
-        }
+        open(selecting: clip.url)
+        seek(clip, to: min(seconds, max(0, clip.duration - 0.05)))
+        if playing == nil { togglePlayback(clip) }
     }
 
     func seek(_ clip: SavedClip, to seconds: TimeInterval) {
         guard seconds.isFinite else { return }
-        do {
-            let current = try loadPlayer(clip)
-            current.currentTime = max(0, min(current.duration, seconds))
-            playbackPosition = current.currentTime
-        } catch { self.error = "Could not seek in clip: \(error.localizedDescription)" }
+        prepare(clip)
+        playbackPosition = max(0, min(clip.duration, seconds))
+        movePlayer()
     }
+
     #if TIMEFOLD_TESTING
-    func setPlaybackVolumeForTest(_ volume: Float) { player?.volume = volume }
+    func setPlaybackVolumeForTest(_ volume: Float) { player.volume = volume }
     #endif
+    private func clearItem() {
+        statusObservation = nil
+        notifications.forEach { NotificationCenter.default.removeObserver($0) }
+        notifications.removeAll()
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        screenRange = nil
+        seeking = false
+    }
+
     func stopPlayback() {
-        playbackTimer?.invalidate(); playbackTimer = nil
-        player?.stop(); player = nil; playing = nil; loaded = nil; playbackPosition = 0
-    }
-    func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
-        DispatchQueue.main.async { [weak self, weak player] in
-            guard let self, let player, self.player === player else { return }
-            self.playbackTimer?.invalidate(); self.playbackTimer = nil
-            self.playing = nil; self.playbackPosition = player.duration
-            if !flag, let url = self.loaded { self.clipErrors[url] = ClipIssue(message: "Playback stopped unexpectedly.", retry: .playback(nil)) }
-        }
-    }
-    func showTranscript(_ clip: SavedClip) {
-        transcriptClip = clip.url
-        transcript = TranscriptFiles.read(clip.url)
+        preparation?.cancel()
+        clearItem()
+        playing = nil
+        loaded = nil
+        playbackPosition = 0
     }
     func resumeAutomaticTranscriptions() {
         guard #available(macOS 26.0, *), ReplayModel.shared.automaticallyTranscribe else { return }
@@ -287,7 +392,6 @@ final class ClipLibrary: NSObject, ObservableObject, AVAudioPlayerDelegate, NSWi
                 try TranscriptFiles.write(result, for: clip.url)
                 do { try CaptionFiles.synchronize(for: clip.url) }
                 catch { self?.error = "Transcript saved, but captions could not be prepared: \(error.localizedDescription)" }
-                if self?.transcriptClip == clip.url { self?.transcript = result }
                 self?.exactSearchIndex.removeValue(forKey: clip.url)
                 self?.transcriptIndex[clip.url] = result
                 self?.refresh()
@@ -322,8 +426,7 @@ final class ClipLibrary: NSObject, ObservableObject, AVAudioPlayerDelegate, NSWi
         } catch { self.error = "Could not save clip title: \(error.localizedDescription)" }
     }
 
-    func cancelTranscription() {
-        guard let url = transcriptClip else { return }
+    func cancelTranscription(_ url: URL) {
         transcriptStatus[url] = "Cancelling…"; transcriptTasks[url]?.cancel()
     }
     func setAutomaticTranscription(_ enabled: Bool) {
@@ -334,8 +437,7 @@ final class ClipLibrary: NSObject, ObservableObject, AVAudioPlayerDelegate, NSWi
             UserDefaults.standard.removeObject(forKey: automaticQueueKey)
         }
     }
-    func copyTranscript() {
-        guard let transcript else { return }
+    func copyTranscript(_ transcript: TranscriptDocument) {
         let text = transcript.segments.map { segment in
             let seconds = max(0, Int(segment.start)); let time = String(format: "%02d:%02d", seconds / 60, seconds % 60)
             return "[\(time)] \(segment.source): \(segment.text)"
@@ -364,7 +466,7 @@ final class ClipLibrary: NSObject, ObservableObject, AVAudioPlayerDelegate, NSWi
             if let index = transcriptionQueue.firstIndex(of: clip.url) { transcriptionQueue[index] = destination; persistAutomaticQueue() }
             clipErrors[destination] = clipErrors.removeValue(forKey: clip.url)
             if ReplayModel.shared.lastSaved == clip.url { ReplayModel.shared.lastSaved = destination }
-            if transcriptClip == clip.url { transcriptClip = destination }; selected = destination; refresh()
+            selected = destination; refresh()
         }
         catch { self.error = "Could not rename clip: \(error.localizedDescription)" }
     }
@@ -382,7 +484,6 @@ final class ClipLibrary: NSObject, ObservableObject, AVAudioPlayerDelegate, NSWi
             transcriptionQueue.removeAll { $0 == clip.url }
             persistAutomaticQueue()
             clipErrors[clip.url] = nil
-            if transcriptClip == clip.url { transcriptClip = nil; transcript = nil }
             if ReplayModel.shared.lastSaved == clip.url { ReplayModel.shared.lastSaved = nil }
             if selected == clip.url { selected = nil }; refresh()
         }
@@ -399,7 +500,6 @@ final class ClipLibrary: NSObject, ObservableObject, AVAudioPlayerDelegate, NSWi
             }
         } else if !NSWorkspace.shared.open(video) { error = "Could not open the screen clip." }
     }
-    func hasVideo(_ clip: SavedClip) -> Bool { FileManager.default.fileExists(atPath: clip.url.appendingPathExtension("mov").path) }
     func makeStereoCopy(_ clip: SavedClip, quality: ClipOperations.StereoQuality = .standard) {
         guard !stereoExports.contains(clip.url) else { return }; stereoExports.insert(clip.url); clipErrors[clip.url] = nil; message = nil
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
