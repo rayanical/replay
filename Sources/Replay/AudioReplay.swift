@@ -16,7 +16,18 @@ import UniformTypeIdentifiers
                 if model.screenIsRecording { Image(systemName: "rectangle.fill").font(.system(size: 8)) }
                 else if model.screenUnavailable { Image(systemName: "rectangle.slash").font(.system(size: 10)) }
             }
+            .accessibilityLabel(menuBarAccessibilityLabel)
         }.menuBarExtraStyle(.window)
+    }
+
+    private var menuBarAccessibilityLabel: String {
+        if model.error != nil || model.permissionNeeded { return "Replay, attention needed" }
+        if model.isSaving { return "Replay, saving clip" }
+        if model.justSaved { return "Replay, clip saved" }
+        if model.status == .recording {
+            return model.screenIsRecording ? "Replay, recording audio and screen" : "Replay, recording"
+        }
+        return "Replay, \(model.status.rawValue.lowercased())"
     }
 }
 #endif
@@ -36,6 +47,7 @@ struct ReplayMenu: View {
     @ObservedObject private var shortcut = GlobalShortcut.shared
     @ObservedObject private var searchShortcut = GlobalShortcut.search
     @AppStorage(SemanticClipSearch.setting) private var semanticSearch = true
+    @Environment(\.colorSchemeContrast) private var contrast
     @State private var showSettings = false
     @State private var hoveredTrack: String?
     private var selectedSeconds: Int { min(model.quickSeconds, model.minutes * 60) }
@@ -55,20 +67,26 @@ struct ReplayMenu: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                if showSettings { Button { showSettings = false } label: { Image(systemName: "chevron.left") }.buttonStyle(.plain).help("Back") }
+                if showSettings {
+                    Button { showSettings = false } label: {
+                        Image(systemName: "chevron.left").frame(width: 24, height: 24).contentShape(Rectangle())
+                    }.buttonStyle(.plain).help("Back").accessibilityLabel("Back").keyboardShortcut("[", modifiers: .command)
+                }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(showSettings ? "Settings" : "Replay").font(.system(size: 19, weight: .semibold))
                     if !showSettings {
                         HStack(spacing: 5) {
-                            Circle().fill(model.status == .recording ? Color.green : Color.secondary).frame(width: 6, height: 6)
+                            Circle().fill(model.status == .recording ? Color.green : Color.secondary).frame(width: 6, height: 6).accessibilityHidden(true)
                             Text(model.status.rawValue)
                         }.font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 Spacer()
                 if !showSettings {
-                    Button { model.toggle() } label: { Label(model.isStarting || model.permissionNeeded ? "Cancel" : model.isRunning ? "Pause" : model.error != nil ? "Retry" : model.hasFrozenHistory ? "Resume" : "Start", systemImage: model.isRunning ? "pause.fill" : "play.fill") }.buttonStyle(.plain).disabled(model.isFreezing || (!model.audioEnabled && !model.screenEnabled))
-                    Button { showSettings = true } label: { Image(systemName: "gearshape") }.buttonStyle(.plain).help("Settings")
+                    Button { model.toggle() } label: { Label(model.isStarting || model.permissionNeeded ? "Cancel" : model.isRunning ? "Pause" : model.error != nil ? "Retry" : model.hasFrozenHistory ? "Resume" : "Start", systemImage: model.isRunning ? "pause.fill" : "play.fill").padding(.vertical, 3).contentShape(Rectangle()) }.buttonStyle(.plain).disabled(model.isFreezing || (!model.audioEnabled && !model.screenEnabled))
+                    Button { showSettings = true } label: {
+                        Image(systemName: "gearshape").frame(width: 24, height: 24).contentShape(Rectangle())
+                    }.buttonStyle(.plain).help("Settings").accessibilityLabel("Settings").keyboardShortcut(",", modifiers: .command)
                 }
             }.padding(.bottom, 18)
             if showSettings { ScrollView { settings }.frame(height: 460) } else { dashboard }
@@ -81,6 +99,7 @@ struct ReplayMenu: View {
                     Text("Last " + timeLabel(selectedSeconds)).fontWeight(.semibold)
                     Spacer()
                     Text(timeLabel(model.availableSeconds) + " available").monospacedDigit().foregroundStyle(.secondary)
+                        .accessibilityLabel("\(timeLabel(model.availableSeconds)) of history available")
                 }
                 track("Audio", enabled: model.audioEnabled, color: .blue, ranges: model.screenOnly ? [] : model.timeline.map { [$0.audio] } ?? [], set: model.setAudioEnabled)
                 track("Screen", enabled: model.screenEnabled, color: .green, ranges: model.timeline?.video ?? [], set: model.setScreenEnabled)
@@ -94,7 +113,7 @@ struct ReplayMenu: View {
                         .buttonStyle(DurationButtonStyle(selected: selectedSeconds == seconds))
                         .disabled(seconds > model.minutes * 60)
                 }
-                Menu { ForEach(1...model.minutes, id: \.self) { minute in Button(timeLabel(minute * 60)) { model.quickSeconds = minute * 60 } } } label: { Image(systemName: "ellipsis").frame(width: 22) }.menuStyle(.borderlessButton).fixedSize().help("More durations")
+                Menu { ForEach(1...model.minutes, id: \.self) { minute in Button(timeLabel(minute * 60)) { model.quickSeconds = minute * 60 } } } label: { Image(systemName: "ellipsis").frame(width: 22, height: 22).contentShape(Rectangle()) }.menuStyle(.borderlessButton).fixedSize().help("More durations").accessibilityLabel("More durations")
             }
             Button { model.save(seconds: selectedSeconds) } label: {
                 HStack { Spacer(); if model.isSaving { Text(model.saveProgress >= 1 ? "Finishing save…" : "Saving audio…"); Text(model.saveStarted, style: .timer).monospacedDigit() } else { Image(systemName: "arrow.down.to.line"); Text("Save clip") }; Spacer() }.frame(height: 26)
@@ -109,7 +128,7 @@ struct ReplayMenu: View {
                 Text("This selection includes a brief audio interruption.").font(.caption).foregroundStyle(.secondary)
             }
             if let error = model.error {
-                HStack(alignment: .top) { Label(error, systemImage: "exclamationmark.triangle.fill").fixedSize(horizontal: false, vertical: true); Spacer(); Button { model.error = nil } label: { Image(systemName: "xmark") }.buttonStyle(.plain).help("Dismiss") }.font(.caption).foregroundStyle(.red)
+                HStack(alignment: .top) { Label(error, systemImage: "exclamationmark.triangle.fill").fixedSize(horizontal: false, vertical: true); Spacer(); Button { model.error = nil } label: { Image(systemName: "xmark").frame(width: 20, height: 20).contentShape(Rectangle()) }.buttonStyle(.plain).help("Dismiss").accessibilityLabel("Dismiss error") }.font(.caption).foregroundStyle(.red)
             }
             if model.error != nil && !model.isRunning {
                 Button("System audio settings") { openPrivacy("ScreenCapture") }.buttonStyle(.link)
@@ -153,9 +172,9 @@ struct ReplayMenu: View {
                     }
             }
             Divider()
-            HStack {
-                Button { ClipLibrary.shared.open() } label: { Label("Clips", systemImage: "square.stack") }.buttonStyle(.plain)
-                Button { SearchOverlay.shared.show() } label: { Label("Search clips", systemImage: "magnifyingglass") }
+            HStack(spacing: 14) {
+                Button { ClipLibrary.shared.open() } label: { Label("Clips", systemImage: "square.stack").padding(.vertical, 3).contentShape(Rectangle()) }.buttonStyle(.plain)
+                Button { SearchOverlay.shared.show() } label: { Label("Search clips", systemImage: "magnifyingglass").padding(.vertical, 3).contentShape(Rectangle()) }
                     .buttonStyle(.plain).help(searchShortcut.enabled ? "Search clips (\(searchShortcut.title))" : "Search clips")
                 Spacer()
             }.font(.subheadline)
@@ -185,7 +204,7 @@ struct ReplayMenu: View {
                 .help((enabled ? "Disable " : "Enable ") + (name == "Audio" ? "microphone and system audio" : "screen recording"))
             Canvas { context, size in
                 let bounds = CGRect(origin: .zero, size: size)
-                context.fill(Path(bounds), with: .color(.secondary.opacity(0.15)))
+                context.fill(Path(bounds), with: .color(.secondary.opacity(contrast == .increased ? 0.28 : 0.15)))
                 guard let timeline = model.timeline, !timeline.audio.isEmpty else { return }
                 func rect(_ range: Range<Double>) -> CGRect {
                     let part = timeline.barRange(range)
@@ -198,7 +217,21 @@ struct ReplayMenu: View {
                     for gap in timeline.gaps { context.fill(Path(rect(gap)), with: .color(.orange)) }
                 }
             }.frame(height: 9).clipShape(Capsule())
+                .accessibilityElement()
+                .accessibilityLabel(name + " history")
+                .accessibilityValue(trackCoverageAccessibility(enabled: enabled, ranges: ranges))
         }
+    }
+
+    private func trackCoverageAccessibility(enabled: Bool, ranges: [Range<Double>]) -> String {
+        guard enabled else { return "Off" }
+        guard let timeline = model.timeline, !ranges.isEmpty else { return "Empty" }
+        let fraction = ranges.reduce(0.0) { total, range in
+            let part = timeline.barRange(range)
+            return total + max(0, part.upperBound - part.lowerBound)
+        }
+        let percent = min(100, Int((fraction * 100).rounded()))
+        return "\(percent)% of selected duration"
     }
 
     private func openPrivacy(_ pane: String) {
@@ -274,8 +307,8 @@ struct ReplayMenu: View {
                                 Text(app.name).lineLimit(1)
                                 Spacer()
                                 Button { model.removeExcludedApp(app) } label: {
-                                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-                                }.buttonStyle(.plain).help("Remove \(app.name)")
+                                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary).frame(width: 20, height: 20).contentShape(Rectangle())
+                                }.buttonStyle(.plain).help("Remove \(app.name)").accessibilityLabel("Remove \(app.name)")
                             }.font(.caption)
                         }
                     }
@@ -358,10 +391,16 @@ struct ReplayMenu: View {
     }
 }
 private struct DurationButtonStyle: ButtonStyle {
+    @Environment(\.colorSchemeContrast) private var contrast
     let selected: Bool
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.font(.caption.weight(selected ? .semibold : .regular)).frame(maxWidth: .infinity).padding(.vertical, 7)
             .background(selected ? Color.accentColor.opacity(0.16) : Color.primary.opacity(configuration.isPressed ? 0.10 : 0.045), in: RoundedRectangle(cornerRadius: 7))
+            .overlay {
+                if contrast == .increased {
+                    RoundedRectangle(cornerRadius: 7).strokeBorder(selected ? Color.accentColor : Color.primary.opacity(0.35), lineWidth: 1)
+                }
+            }
             .foregroundStyle(selected ? Color.accentColor : Color.primary)
     }
 }

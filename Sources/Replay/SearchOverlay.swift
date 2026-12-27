@@ -82,6 +82,7 @@ final class SearchOverlay: NSObject, NSTextFieldDelegate, NSWindowDelegate {
         observer = search.objectWillChange.sink { [weak self] in self?.render() }
         panel.setFrame(NSRect(x: visible.midX - width / 2, y: top - targetHeight,
                               width: width, height: targetHeight).integral, display: true)
+        updatePanelBorder(panel)
         render()
         panel.makeKeyAndOrderFront(nil)
         panel.makeFirstResponder(input)
@@ -157,6 +158,15 @@ final class SearchOverlay: NSObject, NSTextFieldDelegate, NSWindowDelegate {
         }
     }
 
+    private func updatePanelBorder(_ panel: NSPanel) {
+        guard let layer = panel.contentView?.layer else { return }
+        let highContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        layer.borderWidth = highContrast ? 1.5 : 0.75
+        panel.effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer.borderColor = NSColor.separatorColor.withAlphaComponent(highContrast ? 0.65 : 0.35).cgColor
+        }
+    }
+
     private func makePanel() -> SearchPanel {
         let panel = SearchPanel(contentRect: NSRect(x: 0, y: 0, width: 560, height: Self.barHeight),
                                 styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -180,6 +190,7 @@ final class SearchOverlay: NSObject, NSTextFieldDelegate, NSWindowDelegate {
         material.layer?.cornerCurve = .continuous
         material.layer?.masksToBounds = true
         panel.contentView = material
+        updatePanelBorder(panel)
 
         let icon = NSImageView(image: NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)!)
         icon.symbolConfiguration = .init(pointSize: 17, weight: .medium)
@@ -243,6 +254,7 @@ private final class SearchPanel: NSPanel {
 }
 
 private struct SearchResultsView: View {
+    @Environment(\.colorSchemeContrast) private var contrast
     let results: [ClipSearchResult]
     let selected: Int
     let notice: String?
@@ -293,8 +305,14 @@ private struct SearchResultsView: View {
             .frame(height: rowHeight)
             .contentShape(Rectangle())
             .background(active ? Color.accentColor.opacity(0.16) : .clear, in: RoundedRectangle(cornerRadius: 8))
+            .overlay {
+                if active && contrast == .increased {
+                    RoundedRectangle(cornerRadius: 8).strokeBorder(Color.accentColor, lineWidth: 1)
+                }
+            }
         }
         .buttonStyle(.plain)
+        .accessibilityLabel("\(result.related ? "Related. " : "")\(result.before)\(result.match)\(result.after), \(result.source), \(result.clip.title), at \(Duration.seconds(max(0, result.seconds)).formatted(.time(pattern: .minuteSecond)))")
         .accessibilityAddTraits(active ? .isSelected : [])
         .help(result.clip.title)
     }

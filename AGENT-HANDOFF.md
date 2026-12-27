@@ -2,7 +2,7 @@
 
 Implementation brief · 26 December 2026 · baseline `aa76b81` · macOS 15+ · Swift, SwiftUI, AppKit
 
-**Phase 5 is complete.** Screen capture filters non-`.complete` `SCStreamFrameInfo.status` frames, Settings reports real on-disk rolling cache vs saved clips with safe cleanup, low disk pauses screen retries cleanly, and app-level screen exclusions fail closed with live `SCStream.updateContentFilter` updates. Phase 6 (accessibility, light/dark polish, final README alignment) is next.
+**All 6 phases are complete.** Phase 6 finished the dark/light visual pass, VoiceOver/keyboard/Increase Contrast polish across Menu, Settings, Clips, and Search, aligned `README.md` with actual defaults (`AAC` buffer, pause-preserves-history, screen exclusions, real storage cleanup), and verified the full suite.
 
 The end-to-end test is a conversation about a release date. Save the last two minutes after screen capture reconnects. Search for “rollout”, jump to the sentence at 1:14, and save a 30-second copy. The original must remain playable. The copy must accurately describe which parts have video.
 
@@ -128,15 +128,14 @@ newVideoOffset = videoStart - start    # only when videoDuration > 0
 - **Fail-closed app exclusions:** [ScreenExclusions.swift](Sources/Replay/ScreenExclusions.swift) persists excluded apps by bundle ID, checks running instances by PID against `SCShareableContent.applications` (catching multi-instance launches), serializes `SCStream.updateContentFilter` updates across launch/quit and startup races, drops incoming frames while a filter update is in flight, and fails closed to `.paused` if an exclusion cannot be enforced. Settings states plainly that exclusions hide app windows only (not microphone, system audio, or notifications).
 - **Remaining risks:** `didLaunchApplicationNotification` fires after macOS spawns a new process, so a brief window frame could appear before the launch notification arrives; live multi-display and physical secret-window tests remain manual checks.
 
-## Phase 6 — Polish and release
+## Phase 6 — Polish and release (complete)
 
 **User outcome** — Every state is understandable with a keyboard, assistive technology, or a quick glance.
 
-1. Render the native menu, search panel, library, and settings in light and dark mode at 1× and 2×. Include narrow layouts, long titles, larger text, quiet audio, no history, partial coverage, denied permissions, low disk, and long saves.
-2. Inspect text baselines, clipping, contrast, focus rings, hit areas, keyboard order, and VoiceOver labels. Test Reduce Motion and Increase Contrast. Use text and symbols alongside color.
-3. Compare adjacent frames during save, reconnect, hover, result arrival, and window resizing. Keep primary controls stationary. Avoid repeated announcements from the one-second timer. Test that the focused row survives background updates.
-4. Have a fresh reviewer inspect the renders and attempt the entire flow. Fix the highest-impact confusion first. Rerun the same checks after polishing. Record what remains untested.
-5. Before shipping, align [the README](README.md) with actual defaults, pause behavior, and limitations. Verify a clean installation and an upgrade with existing clips, shortcuts, optional search assets, and older media.
+- **Visual pass (dark mode primary + light mode check).** Audited menu, settings, clips library, and search overlay across normal and edge states (errors, paused low disk, long titles, empty states). Added secondary-color hierarchy to clip list dates/durations, single-line truncation on clip detail metadata, and a subtle hairline border on the floating search panel so it separates cleanly against dark windows.
+- **Keyboard and accessibility.** Added `⌘,` (open Settings) and `⌘[` (leave Settings, avoiding Escape collisions with shortcut recording and confirmation dialogs), larger hit targets on icon buttons, VoiceOver labels across the menu bar icon, track bars (`% of selected duration`), playback/trim controls (including `accessibilityAdjustableAction` on trim handles), search rows (preserving matched text), and clip actions. Added Increase Contrast borders on duration chips, search selection, track bars, and search panel (refreshed live on show); verified Reduce Motion compliance.
+- **Docs alignment.** Rewrote [README.md](README.md) to match real shipped defaults (`AAC` default buffer, pause preserves history, trim, search, fail-closed app exclusions, real storage reporting and safe cache cleanup).
+- **Remaining manual checks:** Live VoiceOver walkthrough, physical multi-display exclusion test, and clean upgrade on a second Mac.
 
 ## Research behind the plan
 

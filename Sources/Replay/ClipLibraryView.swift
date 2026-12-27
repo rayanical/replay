@@ -34,13 +34,14 @@ struct ClipLibraryView: View {
                 Spacer()
                 Picker("Filter", selection: $library.filter) {
                     ForEach(ClipFilter.allCases, id: \.self) { Text($0.rawValue) }
-                }.labelsHidden().pickerStyle(.segmented).fixedSize()
+                }.labelsHidden().pickerStyle(.segmented).fixedSize().accessibilityLabel("Filter clips")
                 Spacer()
                 HStack {
-                    Image(systemName: "magnifyingglass")
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
                     TextField("Search clips", text: $library.searchText).textFieldStyle(.plain).focused($searching)
                     if !library.searchText.isEmpty {
-                        Button { library.searchText = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain)
+                        Button { library.searchText = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+                            .buttonStyle(.plain).help("Clear search").accessibilityLabel("Clear search")
                     }
                 }.padding(6).frame(maxWidth: 215).background(.quaternary, in: RoundedRectangle(cornerRadius: 7))
             }.padding(.horizontal, 16).padding(.vertical, 10)
@@ -59,11 +60,11 @@ struct ClipLibraryView: View {
                                 HStack {
                                     VStack(alignment: .leading, spacing: 4) {
                                         Text(clip.title).font(.headline).lineLimit(1)
-                                        Text(clip.date.formatted(date: .abbreviated, time: .shortened))
-                                        Text(clipTime(clip.duration) + " · " + (clip.screenOnly ? "Silent screen" : clip.hasScreen ? "Audio + screen" : "Audio only"))
+                                        Text(clip.date.formatted(date: .abbreviated, time: .shortened)).foregroundStyle(.secondary)
+                                        Text(clipTime(clip.duration) + " · " + (clip.screenOnly ? "Silent screen" : clip.hasScreen ? "Audio + screen" : "Audio only")).foregroundStyle(.secondary)
                                     }.font(.caption)
                                     Spacer()
-                                    if library.playing == clip.url { Image(systemName: "speaker.wave.2.fill") }
+                                    if library.playing == clip.url { Image(systemName: "speaker.wave.2.fill").accessibilityLabel("Playing") }
                                     else if clip.hasScreen { ClipThumbnail(clip: clip) }
                                 }.padding(.vertical, 6).tag(clip.url).contextMenu { actions(clip) }
                             }
@@ -187,13 +188,13 @@ struct ClipLibraryView: View {
                         if let range = library.screenRange, range.lowerBound > 0 {
                             Text("· Screen starts at " + clipTime(range.lowerBound))
                         }
-                        if library.screenExports.contains(clip.url) { Text("Saving screen…") }
-                        if library.stereoExports.contains(clip.url) { Text("Saving stereo copy…") }
-                    }.foregroundStyle(.secondary).font(.callout)
+                        if library.screenExports.contains(clip.url) { Text("· Saving screen…") }
+                        if library.stereoExports.contains(clip.url) { Text("· Saving stereo copy…") }
+                    }.foregroundStyle(.secondary).font(.callout).lineLimit(1)
                 }
                 Spacer()
                 Menu { actions(clip) } label: { Image(systemName: "ellipsis.circle").font(.title2) }
-                    .menuStyle(.borderlessButton).fixedSize().help("Clip actions")
+                    .menuStyle(.borderlessButton).fixedSize().help("Clip actions").accessibilityLabel("Clip actions")
             }
             if let issue = library.clipErrors[clip.url] {
                 HStack {
@@ -337,14 +338,18 @@ private struct ReviewPlayer: View {
             Slider(value: Binding(get: { min(position, clip.duration) }, set: { library.seek(clip, to: $0) }),
                    in: 0...max(0.01, clip.duration)).accessibilityLabel("Playback position")
         }
-        HStack(spacing: 22) {
+        HStack(spacing: 18) {
             Text(clipTime(position))
             Spacer()
-            Button { library.seek(clip, to: position - 10) } label: { Image(systemName: "gobackward.10") }
+            Button { library.seek(clip, to: position - 10) } label: {
+                Image(systemName: "gobackward.10").frame(width: 28, height: 28).contentShape(Rectangle())
+            }.help("Back 10 seconds").accessibilityLabel("Back 10 seconds")
             Button { library.togglePlayback(clip) } label: {
-                Image(systemName: library.playing == clip.url ? "pause.fill" : "play.fill").font(.title2)
-            }.keyboardShortcut(.space, modifiers: [])
-            Button { library.seek(clip, to: position + 10) } label: { Image(systemName: "goforward.10") }
+                Image(systemName: library.playing == clip.url ? "pause.fill" : "play.fill").font(.title2).frame(width: 32, height: 28).contentShape(Rectangle())
+            }.keyboardShortcut(.space, modifiers: []).help(library.playing == clip.url ? "Pause" : "Play").accessibilityLabel(library.playing == clip.url ? "Pause" : "Play")
+            Button { library.seek(clip, to: position + 10) } label: {
+                Image(systemName: "goforward.10").frame(width: 28, height: 28).contentShape(Rectangle())
+            }.help("Forward 10 seconds").accessibilityLabel("Forward 10 seconds")
             Spacer()
             if let range = library.trimRange {
                 Text(time(range.upperBound - range.lowerBound) + " selected").foregroundStyle(.secondary)
@@ -360,9 +365,9 @@ private struct ReviewPlayer: View {
         if let range = library.trimRange {
             HStack {
                 Text("Start")
-                TextField("m:ss", text: $startText).frame(width: 78)
+                TextField("m:ss", text: $startText).frame(width: 78).accessibilityLabel("Trim start time")
                 Text("End")
-                TextField("m:ss", text: $endText).frame(width: 78)
+                TextField("m:ss", text: $endText).frame(width: 78).accessibilityLabel("Trim end time")
                 Spacer()
                 Button("Cancel") { library.cancelTrim() }
                 Button("Save a copy") { library.saveTrim(clip) }
@@ -455,6 +460,17 @@ private struct ReviewPlayer: View {
                                 }
                             }.onEnded { _ in dragOrigin = nil })
                         .accessibilityLabel(first ? "Trim start" : "Trim end")
+                        .accessibilityValue(time(first ? range.lowerBound : range.upperBound))
+                        .accessibilityAdjustableAction { direction in
+                            let delta: Double = direction == .increment ? 1 : -1
+                            if first {
+                                let start = max(0, min(range.lowerBound + delta, range.upperBound - 0.1))
+                                library.updateTrim(clip, range: start..<range.upperBound)
+                            } else {
+                                let end = min(clip.duration, max(range.upperBound + delta, range.lowerBound + 0.1))
+                                library.updateTrim(clip, range: range.lowerBound..<end)
+                            }
+                        }
                 }
             }.coordinateSpace(name: "trim")
         }
@@ -488,7 +504,7 @@ private struct TranscriptPanel: View {
                     Button(document == nil ? "Transcribe" : "Transcribe again") { library.transcribe(clip, using: engine) }
                 }
                 if let document {
-                    Button { library.copyTranscript(document) } label: { Image(systemName: "doc.on.doc") }.help("Copy transcript")
+                    Button { library.copyTranscript(document) } label: { Image(systemName: "doc.on.doc") }.help("Copy transcript").accessibilityLabel("Copy transcript")
                     Toggle("Follow playback", isOn: $follow)
                 }
             }.controlSize(.small)
@@ -508,6 +524,7 @@ private struct TranscriptPanel: View {
                                     .background(active == segment.id ? Color.accentColor.opacity(0.16) : .clear, in: RoundedRectangle(cornerRadius: 6))
                                     .contentShape(Rectangle())
                                 }.buttonStyle(.plain).id(segment.id)
+                                    .accessibilityAddTraits(active == segment.id ? .isSelected : [])
                             }
                         }
                     }
