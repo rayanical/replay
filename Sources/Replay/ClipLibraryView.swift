@@ -1,4 +1,5 @@
 import AVKit
+import Combine
 import SwiftUI
 import AppKit
 
@@ -277,6 +278,7 @@ private struct MovieView: NSViewRepresentable {
 private struct ReviewPlayer: View {
     @ObservedObject var library: ClipLibrary
     let clip: SavedClip
+    @State private var videoAspect: CGFloat = 16.0 / 10
     @State private var peaks: [Float] = []
     private var position: Double { library.loaded == clip.url ? library.playbackPosition : 0 }
 
@@ -297,7 +299,17 @@ private struct ReviewPlayer: View {
                         }
                     }.foregroundStyle(.white)
                 }
-            }.frame(minHeight: 90, idealHeight: 310, maxHeight: .infinity).clipShape(RoundedRectangle(cornerRadius: 9))
+            }
+            .aspectRatio(videoAspect, contentMode: .fit)
+            .clipShape(RoundedRectangle(cornerRadius: 9))
+            .frame(maxWidth: .infinity)
+            .layoutPriority(1)
+            .onReceive(library.player.publisher(for: \.currentItem)
+                .map { item in item?.publisher(for: \.presentationSize).eraseToAnyPublisher() ?? Empty().eraseToAnyPublisher() }
+                .switchToLatest()
+                .receive(on: DispatchQueue.main)) { size in
+                    if size.width > 0, size.height > 0 { videoAspect = size.width / size.height }
+                }
         }
         if !clip.screenOnly {
             Canvas { context, size in
@@ -408,6 +420,6 @@ private struct TranscriptPanel: View {
         .onChange(of: document?.segments.map(\.id), initial: true) { _, _ in
             sentences = document?.reviewSentences ?? []
         }
-        .frame(minHeight: 90, idealHeight: 165, maxHeight: clip.hasScreen ? 210 : .infinity)
+        .frame(minHeight: clip.hasScreen ? 130 : 90, idealHeight: 165, maxHeight: clip.hasScreen ? 210 : .infinity)
     }
 }
