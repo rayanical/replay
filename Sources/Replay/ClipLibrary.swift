@@ -158,7 +158,7 @@ final class ClipLibrary: NSObject, ObservableObject, NSWindowDelegate {
         refresh()
         if window == nil {
             moments.start(self)
-            let window = ClipWindow(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 720), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+            let window = ClipWindow(contentRect: NSRect(x: 0, y: 0, width: 872, height: 720), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
             self.window = window
             window.delegate = self
             window.title = "Your Clips"; window.minSize = NSSize(width: 760, height: 540); window.isReleasedWhenClosed = false
