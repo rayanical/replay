@@ -187,6 +187,10 @@ import Foundation
             library.playbackPosition == 74 && app.keyWindow is ClipWindow && !library.refreshing
         }
         let window = app.keyWindow!
+        library.beginTrim(library.moments.results[1].clip)
+        precondition(library.trimRange == 59..<89)
+        key(window, 53, "\u{1b}")
+        precondition(library.trimRange == nil && library.inspecting)
         key(window, 53, "\u{1b}")
         waitUntil("returning focus to the query") {
             !library.inspecting && (window.firstResponder as? NSTextView)?.string == "rollout"
@@ -227,6 +231,17 @@ import Foundation
         waitUntil("evicting a removed transcript") {
             library.transcriptIndex[clip.url] == nil && library.exactSearchIndex[clip.url] == nil
         }
+        library.beginTrim(clip)
+        library.updateTrim(clip, range: 1.25..<3.75)
+        library.saveTrim(clip)
+        library.cancelTrimExport()
+        waitUntil("cancelling the trim") { library.savingTrim == nil }
+        let leftovers = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        precondition(!leftovers.contains { $0.contains(" Trim ") || $0.hasPrefix(".timefold-edit-") })
+        precondition(library.trimRange == 1.25..<3.75)
+        library.saveTrim(clip)
+        waitUntil("saving the adjusted selection") { library.savingTrim == nil && library.clips.count == 2 }
+        precondition(library.clips.contains { $0.duration == 2.5 && $0.url != clip.url })
         print("Rollout keyboard inspection, Escape focus restoration and timed playback passed")
         print("Editable display title persists independently of the filename and is searchable")
         print("Search shortcut opens a focused bar, expands downward, plays the selected timed match, and Escape dismisses it")

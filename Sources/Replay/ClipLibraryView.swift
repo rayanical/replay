@@ -147,6 +147,10 @@ struct ClipLibraryView: View {
     }
 
     private func handleSearchKey(_ event: NSEvent) -> Bool {
+        if event.keyCode == 53, library.trimRange != nil {
+            library.cancelTrim()
+            return true
+        }
         guard !moments.query.isEmpty, renaming == nil, deleting == nil,
               (event.window?.firstResponder as? NSTextView)?.hasMarkedText() != true else { return false }
         if event.keyCode == 53 && library.inspecting {
@@ -191,15 +195,6 @@ struct ClipLibraryView: View {
                 Menu { actions(clip) } label: { Image(systemName: "ellipsis.circle").font(.title2) }
                     .menuStyle(.borderlessButton).fixedSize().help("Clip actions")
             }
-            #if DEBUG
-            if library.inspecting, moments.results.indices.contains(moments.selected),
-               moments.results[moments.selected].clip.url == clip.url, !clip.screenOnly {
-                let match = moments.results[moments.selected]
-                Text(ExcerptRange(match: match.seconds, duration: clip.duration,
-                                  screen: library.screenRange.map { [$0] } ?? []).preview)
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            #endif
             if let issue = library.clipErrors[clip.url] {
                 HStack {
                     Text(issue.message).lineLimit(2)
@@ -222,7 +217,7 @@ struct ClipLibraryView: View {
     }
 
     @ViewBuilder private func actions(_ clip: SavedClip) -> some View {
-        let busy = library.transcribing.contains(clip.url) || library.stereoExports.contains(clip.url) || library.screenExports.contains(clip.url)
+        let busy = library.savingTrim == clip.url || library.transcribing.contains(clip.url) || library.stereoExports.contains(clip.url) || library.screenExports.contains(clip.url)
         Button("Edit title…") {
             renamingFiles = false
             renameText = clip.displayTitle ?? (ClipTitles.hasDefaultFilename(clip.url) ? "" : clip.title)
@@ -280,6 +275,9 @@ private struct ReviewPlayer: View {
     let clip: SavedClip
     @State private var videoAspect: CGFloat = 16.0 / 10
     @State private var peaks: [Float] = []
+    @State private var dragOrigin: Double?
+    @State private var startText = ""
+    @State private var endText = ""
     private var position: Double { library.loaded == clip.url ? library.playbackPosition : 0 }
 
     var body: some View {
@@ -331,9 +329,14 @@ private struct ReviewPlayer: View {
                 let work = Task.detached(priority: .utility) { try ReviewMedia.waveform(clip.url) }
                 peaks = (try? await withTaskCancellationHandler(operation: { try await work.value }, onCancel: { work.cancel() })) ?? []
             }
+            .overlay { if let range = library.trimRange { handles(range) } }
+        } else if let range = library.trimRange {
+            handles(range).frame(height: 36)
         }
-        Slider(value: Binding(get: { min(position, clip.duration) }, set: { library.seek(clip, to: $0) }),
-               in: 0...max(0.01, clip.duration)).accessibilityLabel("Playback position")
+        if library.trimRange == nil {
+            Slider(value: Binding(get: { min(position, clip.duration) }, set: { library.seek(clip, to: $0) }),
+                   in: 0...max(0.01, clip.duration)).accessibilityLabel("Playback position")
+        }
         HStack(spacing: 22) {
             Text(clipTime(position))
             Spacer()
@@ -343,8 +346,118 @@ private struct ReviewPlayer: View {
             }.keyboardShortcut(.space, modifiers: [])
             Button { library.seek(clip, to: position + 10) } label: { Image(systemName: "goforward.10") }
             Spacer()
-            Text(clipTime(clip.duration))
+            if let range = library.trimRange {
+                Text(time(range.upperBound - range.lowerBound) + " selected").foregroundStyle(.secondary)
+            } else {
+                Text(clipTime(clip.duration))
+                if library.savingTrim == nil {
+                    Button { library.beginTrim(clip) } label: { Label("Trim", systemImage: "scissors") }
+                        .buttonStyle(.bordered)
+                        .disabled(library.screenExports.contains(clip.url) || (clip.hasScreen && library.screenRange == nil))
+                }
+            }
         }.buttonStyle(.plain).font(.body.monospacedDigit())
+        if let range = library.trimRange {
+            HStack {
+                Text("Start")
+                TextField("m:ss", text: $startText).frame(width: 78)
+                Text("End")
+                TextField("m:ss", text: $endText).frame(width: 78)
+                Spacer()
+                Button("Cancel") { library.cancelTrim() }
+                Button("Save a copy") { library.saveTrim(clip) }
+                    .buttonStyle(.borderedProminent).disabled(!validFields)
+            }
+            .monospacedDigit()
+            .onChange(of: range, initial: true) { _, value in
+                if parse(startText).map(time) != time(value.lowerBound) { startText = time(value.lowerBound) }
+                if parse(endText).map(time) != time(value.upperBound) { endText = time(value.upperBound) }
+            }
+            .onChange(of: startText) { _, _ in applyFields() }
+            .onChange(of: endText) { _, _ in applyFields() }
+            if !validFields {
+                Text("Enter start and end as m:ss within the clip.").font(.caption).foregroundStyle(.secondary)
+            } else if clip.hasCompanion, let screen = library.screenRange {
+                let start = max(range.lowerBound, screen.lowerBound)
+                let end = min(range.upperBound, screen.upperBound)
+                if end <= start {
+                    Text("Audio only · No screen in this selection").font(.caption)
+                } else if start > range.lowerBound || end < range.upperBound {
+                    Text("Screen in copy: \(time(start - range.lowerBound))–\(time(end - range.lowerBound))")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        } else if library.savingTrim != nil {
+            HStack {
+                ProgressView().controlSize(.small)
+                Text("Saving trimmed copy…")
+                Button("Cancel") { library.cancelTrimExport() }
+            }
+        }
+    }
+
+    private func time(_ seconds: Double) -> String {
+        let ms = Int((seconds * 1000).rounded())
+        return String(format: "%d:%02d", ms / 60000, ms / 1000 % 60)
+            + (ms % 1000 == 0 ? "" : String(format: ".%03d", ms % 1000))
+    }
+
+    private func parse(_ text: String) -> Double? {
+        let parts = text.components(separatedBy: ":")
+        guard parts.count == 2, parts[0].allSatisfy(\.isNumber),
+              parts[1].allSatisfy({ $0.isNumber || $0 == "." }),
+              (parts[1].components(separatedBy: ".").dropFirst().first?.count ?? 0) <= 3,
+              let minutes = Int(parts[0]), minutes >= 0,
+              let seconds = Double(parts[1]), seconds >= 0, seconds < 60 else { return nil }
+        let value = Double(minutes) * 60 + seconds
+        return value == Double((clip.duration * 1000).rounded()) / 1000 ? clip.duration : value
+    }
+
+    private var validFields: Bool {
+        guard let start = parse(startText), let end = parse(endText) else { return false }
+        return start < end && end <= clip.duration
+    }
+
+    private func applyFields() {
+        guard validFields, let start = parse(startText), let end = parse(endText),
+              let range = library.trimRange, time(start) != time(range.lowerBound) || time(end) != time(range.upperBound)
+        else { return }
+        library.updateTrim(clip, range: start..<end)
+    }
+
+    private func handles(_ range: Range<Double>) -> some View {
+        GeometryReader { proxy in
+            let scale = proxy.size.width / clip.duration
+            let left = range.lowerBound * scale
+            let right = range.upperBound * scale
+            ZStack(alignment: .leading) {
+                Color.black.opacity(0.18)
+                Rectangle().fill(Color.accentColor.opacity(0.25))
+                    .overlay(Rectangle().stroke(Color.accentColor, lineWidth: 2))
+                    .frame(width: right - left).offset(x: left)
+                Rectangle().fill(.primary).frame(width: 1).offset(x: position * scale)
+                ForEach([true, false], id: \.self) { first in
+                    RoundedRectangle(cornerRadius: 4).fill(Color.accentColor)
+                        .overlay(Image(systemName: "pause.fill").font(.caption2).foregroundStyle(.white))
+                        .frame(width: 14).padding(.horizontal, 3).contentShape(Rectangle())
+                        .offset(x: first ? left - 18 : right - 2)
+                        .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .named("trim"))
+                            .onChanged { drag in
+                                let origin = dragOrigin ?? (first ? range.lowerBound : range.upperBound)
+                                dragOrigin = origin
+                                let seconds = ((origin + drag.translation.width / scale) * 10).rounded() / 10
+                                if first {
+                                    let start = max(0, min(seconds, range.upperBound - 0.1))
+                                    library.updateTrim(clip, range: start..<range.upperBound)
+                                } else {
+                                    let end = min(clip.duration, max(seconds, range.lowerBound + 0.1))
+                                    library.updateTrim(clip, range: range.lowerBound..<end)
+                                }
+                            }.onEnded { _ in dragOrigin = nil })
+                        .accessibilityLabel(first ? "Trim start" : "Trim end")
+                }
+            }.coordinateSpace(name: "trim")
+        }
     }
 }
 

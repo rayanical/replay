@@ -141,6 +141,7 @@ final class ClipLibrary: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     func review(_ result: ClipSearchResult) {
+        cancelTrim()
         moments.preferredID = result.id
         inspecting = true
         selected = result.clip.url
@@ -273,6 +274,7 @@ final class ClipLibrary: NSObject, ObservableObject, NSWindowDelegate {
     private func install(_ media: ReviewMedia, for clip: SavedClip) {
         screenRange = media.screen
         let item = AVPlayerItem(asset: media.asset)
+        item.forwardPlaybackEndTime = previewEnd
         player.replaceCurrentItem(with: item)
         statusObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
             DispatchQueue.main.async {
@@ -293,7 +295,7 @@ final class ClipLibrary: NSObject, ObservableObject, NSWindowDelegate {
                     self.playbackFailed(clip)
                 } else {
                     self.playing = nil
-                    self.playbackPosition = clip.duration
+                    self.playbackPosition = self.trimRange?.upperBound ?? clip.duration
                 }
             })
         }
@@ -323,6 +325,66 @@ final class ClipLibrary: NSObject, ObservableObject, NSWindowDelegate {
         }
     }
 
+    @Published private(set) var trimRange: Range<Double>?
+    @Published private(set) var savingTrim: URL?
+    private var trimTask: Task<Void, Never>?
+
+    private var previewEnd: CMTime {
+        guard let trimRange else { return .invalid }
+        return CMTime(seconds: trimRange.upperBound, preferredTimescale: 48_000)
+    }
+
+    func beginTrim(_ clip: SavedClip) {
+        prepare(clip)
+        var range = 0..<clip.duration
+        if inspecting, moments.results.indices.contains(moments.selected) {
+            let match = moments.results[moments.selected]
+            if match.clip.url == clip.url {
+                let frames = ExcerptRange(match: match.seconds, duration: clip.duration, screen: []).audio
+                range = (Double(frames.lowerBound) / 48_000)..<min(clip.duration, Double(frames.upperBound) / 48_000)
+            }
+        }
+        updateTrim(clip, range: range)
+    }
+
+    func updateTrim(_ clip: SavedClip, range: Range<Double>) {
+        guard loaded == clip.url, !range.isEmpty, range.lowerBound >= 0, range.upperBound <= clip.duration else { return }
+        player.pause()
+        playing = nil
+        trimRange = range
+        player.currentItem?.forwardPlaybackEndTime = previewEnd
+        seek(clip, to: range.lowerBound)
+    }
+
+    func cancelTrim() {
+        guard trimRange != nil else { return }
+        player.pause()
+        playing = nil
+        trimRange = nil
+        player.currentItem?.forwardPlaybackEndTime = .invalid
+    }
+
+    func cancelTrimExport() { trimTask?.cancel() }
+
+    @MainActor func saveTrim(_ clip: SavedClip) {
+        guard let range = trimRange, loaded == clip.url, savingTrim == nil else { return }
+        cancelTrim()
+        savingTrim = clip.url
+        error = nil
+        message = nil
+        trimTask = Task {
+            defer { savingTrim = nil; trimTask = nil }
+            do {
+                let url = try await ClipOperations.trim(clip, range: range)
+                message = "Saved " + url.lastPathComponent
+                refresh()
+            } catch {
+                if !Task.isCancelled { self.error = "Could not save the copy: " + error.localizedDescription }
+                if loaded == clip.url && trimRange == nil { updateTrim(clip, range: range) }
+            }
+        }
+    }
+
     func togglePlayback(_ clip: SavedClip) {
         selected = clip.url
         prepare(clip)
@@ -332,12 +394,13 @@ final class ClipLibrary: NSObject, ObservableObject, NSWindowDelegate {
         } else {
             if case .playback = clipErrors[clip.url]?.retry { clipErrors[clip.url] = nil }
             playing = clip.url
-            if playbackPosition >= clip.duration { seek(clip, to: 0) }
+            if playbackPosition >= (trimRange?.upperBound ?? clip.duration) { seek(clip, to: trimRange?.lowerBound ?? 0) }
             else if player.currentItem?.status == .readyToPlay && !seeking { player.play() }
         }
     }
 
     func playMoment(_ clip: SavedClip, at seconds: TimeInterval) {
+        cancelTrim()
         open(selecting: clip.url)
         seek(clip, to: min(seconds, max(0, clip.duration - 0.05)))
         if playing == nil { togglePlayback(clip) }
@@ -346,7 +409,7 @@ final class ClipLibrary: NSObject, ObservableObject, NSWindowDelegate {
     func seek(_ clip: SavedClip, to seconds: TimeInterval) {
         guard seconds.isFinite else { return }
         prepare(clip)
-        playbackPosition = max(0, min(clip.duration, seconds))
+        playbackPosition = max(trimRange?.lowerBound ?? 0, min(trimRange?.upperBound ?? clip.duration, seconds))
         movePlayer()
     }
 
@@ -364,6 +427,7 @@ final class ClipLibrary: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     func stopPlayback() {
+        trimRange = nil
         preparation?.cancel()
         clearItem()
         playing = nil
@@ -484,7 +548,7 @@ final class ClipLibrary: NSObject, ObservableObject, NSWindowDelegate {
         let destination = clip.url.deletingLastPathComponent().appendingPathComponent(name).appendingPathExtension(clip.url.pathExtension)
         guard destination != clip.url else { return }
         do {
-            guard !screenExports.contains(clip.url), !transcribing.contains(clip.url), !stereoExports.contains(clip.url) else { throw ReplayError.message("Wait for this clip to finish processing.") }
+            guard savingTrim != clip.url, !screenExports.contains(clip.url), !transcribing.contains(clip.url), !stereoExports.contains(clip.url) else { throw ReplayError.message("Wait for this clip to finish processing.") }
             if loaded == clip.url { stopPlayback() }
             let fm = FileManager.default
             let candidates = [(clip.url, destination), (TranscriptFiles.url(for: clip.url), TranscriptFiles.url(for: destination)), (clip.url.appendingPathExtension("mov"), destination.appendingPathExtension("mov")), (CaptionFiles.timingURL(for: clip.url), CaptionFiles.timingURL(for: destination)), (CaptionFiles.subtitleURL(for: clip.url), CaptionFiles.subtitleURL(for: destination)), (ClipTitles.url(for: clip.url), ClipTitles.url(for: destination))]
@@ -502,7 +566,7 @@ final class ClipLibrary: NSObject, ObservableObject, NSWindowDelegate {
     }
     func trash(_ clip: SavedClip) {
         do {
-            guard !screenExports.contains(clip.url), !transcribing.contains(clip.url), !stereoExports.contains(clip.url) else { throw ReplayError.message("Wait for this clip to finish processing.") }
+            guard savingTrim != clip.url, !screenExports.contains(clip.url), !transcribing.contains(clip.url), !stereoExports.contains(clip.url) else { throw ReplayError.message("Wait for this clip to finish processing.") }
             if loaded == clip.url { stopPlayback() }
             let fm = FileManager.default
             let files = [clip.url, TranscriptFiles.url(for: clip.url), clip.url.appendingPathExtension("mov"), CaptionFiles.timingURL(for: clip.url), CaptionFiles.subtitleURL(for: clip.url), ClipTitles.url(for: clip.url)].filter { fm.fileExists(atPath: $0.path) }

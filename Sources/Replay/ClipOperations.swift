@@ -15,6 +15,30 @@ enum ClipOperations {
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: staged.path)
         try FileManager.default.moveItem(at: staged, to: final)
     }
+    static func trimAudio(_ source: URL, range: Range<Double>, to destination: URL) throws {
+        let input = try AVAudioFile(forReading: source, commonFormat: .pcmFormatFloat32, interleaved: false)
+        let format = input.processingFormat
+        let start = Int64((range.lowerBound * format.sampleRate).rounded())
+        let end = Int64((range.upperBound * format.sampleRate).rounded())
+        guard start >= 0, end <= input.length, end > start,
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 8192) else {
+            throw ReplayError.message("Invalid audio selection.")
+        }
+        var settings = format.settings
+        settings[AVFormatIDKey] = kAudioFormatMPEG4AAC
+        settings[AVEncoderBitRateKey] = 96_000 * Int(format.channelCount)
+        let output = try AVAudioFile(forWriting: destination, settings: settings)
+        input.framePosition = start
+        var remaining = end - start
+        while remaining > 0 {
+            try Task.checkCancellation()
+            try input.read(into: buffer, frameCount: AVAudioFrameCount(min(8192, remaining)))
+            guard buffer.frameLength > 0 else { throw ReplayError.message("Audio ended before the selection.") }
+            try output.write(from: buffer)
+            remaining -= Int64(buffer.frameLength)
+        }
+    }
+
     enum StereoQuality: Int {
         case standard = 192_000
         case compact = 96_000

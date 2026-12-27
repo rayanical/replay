@@ -83,6 +83,28 @@ import Darwin
      precondition(ClipLibrary.shared.clips.contains { $0.url == saved }, "Latest clip and library must use the same URL")
      let library = ClipLibrary.shared
      let review = library.clips.first { $0.url == saved }!
+     let originalBytes = try Data(contentsOf: saved)
+     for start in [0.0, 65, 90] {
+       let copy = try await ClipOperations.trim(review, range: start..<(start + 30))
+       let trimmed = try AVAudioFile(forReading: copy)
+       precondition(trimmed.length == 30 * 48000)
+       let movie = copy.appendingPathExtension("mov")
+       if start == 0 {
+         precondition(!FileManager.default.fileExists(atPath: movie.path))
+       } else {
+         let expected = start == 65 ? 17.0 : 30.0
+         guard let timing = CaptionFiles.readTiming(for: copy) else { fatalError("Missing timing") }
+         precondition(abs(timing.audioOffset - (30 - expected)) < 0.01)
+         let output = AVURLAsset(url: movie)
+         let duration = try await output.load(.duration).seconds
+         precondition(abs(duration - expected) < 0.08, "Wrong video duration: \(duration)")
+         let generator = AVAssetImageGenerator(asset: output)
+         let frame = try await generator.image(at: .zero)
+         precondition(frame.image.width == 320)
+       }
+     }
+     let after = try Data(contentsOf: saved)
+     precondition(after == originalBytes && model.isRunning)
      library.seek(review, to: 74)
      library.setPlaybackVolumeForTest(0)
      for _ in 0..<250 where library.player.currentItem?.status != .readyToPlay { try await Task.sleep(for: .milliseconds(20)) }
@@ -120,9 +142,13 @@ import Darwin
            try await movie.loadTracks(withMediaType: .video).count == 1,
            abs(try await movie.load(.duration).seconds - 30) < 0.05 else { fatalError("Invalid silent movie") }
      for _ in 0..<100 where !ClipLibrary.shared.clips.contains(where: { $0.url == silent }) { try await Task.sleep(for: .milliseconds(20)) }
-     precondition(ClipLibrary.shared.clips.count == 2 && ClipLibrary.shared.clips.contains { $0.url == silent })
+     precondition(ClipLibrary.shared.clips.count == 5 && ClipLibrary.shared.clips.contains { $0.url == silent })
      let silentClip = library.clips.first { $0.url == silent }!
      precondition(ClipFilter.screen.includes(silentClip) && !ClipFilter.audio.includes(silentClip))
+     let cut = try await ClipOperations.trim(silentClip, range: 2.5..<8)
+     let trimmedMovie = AVURLAsset(url: cut)
+     guard try await trimmedMovie.loadTracks(withMediaType: .audio).isEmpty,
+           abs(try await trimmedMovie.load(.duration).seconds - 5.5) < 0.08 else { fatalError("Invalid silent trim") }
      library.seek(silentClip, to: 5)
      for _ in 0..<250 where library.player.currentItem?.status != .readyToPlay { try await Task.sleep(for: .milliseconds(20)) }
      precondition(library.screenTime == 5 && library.player.currentItem?.status == .readyToPlay)

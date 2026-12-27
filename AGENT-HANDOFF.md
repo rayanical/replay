@@ -2,7 +2,7 @@
 
 Implementation brief · 26 December 2026 · baseline `aa76b81` · macOS 15+ · Swift, SwiftUI, AppKit
 
-**Phases 1–3 are complete. Start with Phase 4.** Search opens timed passages in the library. Connect the excerpt preview to a verified exporter before exposing the save action.
+**Phase 4 is in progress.** Clips supports adjustable trimming, bounded playback and saving a separate local copy with the original sources. Next, add source selection and explicit sharing. Verify isolation in the audio, companion movie, transcript, subtitles and metadata before offering those controls.
 
 The end-to-end test is a conversation about a release date. Save the last two minutes after screen capture reconnects. Search for “rollout”, jump to the sentence at 1:14, and save a 30-second copy. The original must remain playable. The copy must accurately describe which parts have video.
 
@@ -12,7 +12,7 @@ This document supersedes the delivery order in [the November roadmap](ROADMAP.md
 
 1. Read the repo instructions and check `git status --short` and `git log -1 --oneline`. Preserve unrelated changes. Compare newer commits with this baseline.
 2. Run the [verification workflow](#verification-and-delivery) on the baseline. Reproduce the target scenario with synthetic data. Capture the current native UI at its actual size.
-3. Write a failing check for the first missing behavior. For Phase 4, start with the decoded boundaries and source isolation of an exported copy.
+3. Write a failing check for the first missing behavior. For the remaining Phase 4 work, start with source isolation in an exported copy.
 4. Implement the smallest working path from capture through save and playback. Keep capture running during export. Verify the saved files independently of UI success messages.
 5. Review the rendered result and failure states. Commit each verified phase separately. Record measurements, unresolved risks, and the next step. Keep temporary renders, logs, and recordings out of Git.
 
@@ -84,11 +84,11 @@ The reconnect test decodes a frame at 1:20 and seeks between 1:14 and 1:20 in bo
 1. Keep search scoped to saved clips. Rank literal results first. Label semantic matches **Related**. Show the actual passage, source, title, and timestamp. Avoid invented answers. Preserve exact search when the optional model is absent or disabled.
 2. Keep the global overlay fast. Enter plays the selected moment. Provide a separate route to inspect a result in the library. Within the library, Escape from details restores the query, selection, scroll position, and keyboard focus. Escape from the overlay dismisses it.
 3. Cancel obsolete work on typing and close. Keep loading distinct from no results. Check for stale matches after rename, deletion, transcript replacement, and model unload.
-4. Make **Save 30-second copy** available from a matched passage. Implement the range calculation and preview first. Connect the exporter in Phase 4 before exposing the action in a release.
+4. Choose **Trim** while inspecting a match to start with up to 30 seconds around the passage. Adjust the range before choosing **Save a copy**.
 
 **Pass when** “rollout” opens the sentence “Let’s move the rollout to Thursday morning” at 1:14. Arrow keys, Return, Escape, and repeated queries must work without a mouse. Include unrelated queries that should return nothing. Extend [SearchOverlayCheck](Tests/SearchOverlayCheck.swift) and [SemanticRankingFixtures.json](Tests/SemanticRankingFixtures.json). Use a separate held-out set for cutoff changes.
 
-The native keyboard check covers Return to play, Command–Return to inspect, and Escape to restore the query and selection. A separate 45-result window check preserved the scroll position and focus after inspection. With MiniLM assets present, the search check also toggles the model and replaces a transcript without changing its creation date. The DEBUG build previews the excerpt in the library. The release build keeps it hidden.
+The native keyboard check covers Return to play, Command–Return to inspect, and Escape to restore the query and selection. A separate 45-result window check preserved the scroll position and focus after inspection. With MiniLM assets present, the search check also toggles the model and replaces a transcript without changing its creation date. Escape during trimming cancels the selection first. A second Escape returns to search.
 
 ## Phase 4 — Save and share an excerpt safely
 

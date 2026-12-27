@@ -28,6 +28,8 @@ import AppKit
         ])
     ])
     precondition(doc.reviewSentences.map(\.start) == [0, 2])
+    let trimmed = doc.trimmed(to: 1.5..<4)
+    precondition(trimmed.segments.count == 1 && trimmed.segments[0].text == " Next?" && trimmed.segments[0].start == 0.5)
     let library = ClipLibrary.shared
     library.seek(clip, to:1.25)
     precondition(library.loaded == url && library.playing == nil && abs(library.playbackPosition - 1.25) < 0.05)
@@ -45,6 +47,20 @@ import AppKit
     library.seek(clip, to:2.5); precondition(abs(library.playbackPosition - 2.5) < 0.05)
     library.seek(clip, to:-5); precondition(library.playbackPosition == 0)
     library.seek(clip, to:99); precondition(abs(library.playbackPosition - 4) < 0.05)
+    library.beginTrim(clip)
+    precondition(library.trimRange == 0..<4)
+    library.updateTrim(clip, range: 1.5..<1.8)
+    library.seek(clip, to: 0)
+    precondition(library.playbackPosition == 1.5)
+    library.togglePlayback(clip)
+    let previewDeadline = Date().addingTimeInterval(3)
+    while library.playing != nil && Date() < previewDeadline {
+        RunLoop.main.run(until: Date().addingTimeInterval(0.025))
+    }
+    precondition(library.playing == nil && library.playbackPosition == 1.8)
+    library.cancelTrim()
+    library.seek(clip, to: 3)
+    precondition(library.playbackPosition == 3 && library.player.currentItem?.forwardPlaybackEndTime.isValid == false)
     library.stopPlayback(); precondition(library.loaded == nil && library.playbackPosition == 0)
     print("Playback seek, elapsed time, pause/resume state, and bounds passed")
  }

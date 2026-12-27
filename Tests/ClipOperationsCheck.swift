@@ -30,6 +30,26 @@ import AudioToolbox
     }
     try SegmentStore.export(snapshot:store.finishedSnapshot(minutes:1),to:source)
     let original = try Data(contentsOf:source)
+    let excerpt = directory.appendingPathComponent("Excerpt.m4a")
+    try ClipOperations.trimAudio(source, range: 1.25..<3.75, to: excerpt)
+    let decoded = try AVAudioFile(forReading: excerpt)
+    precondition(decoded.length == 120_000 && decoded.processingFormat.channelCount == 3)
+    let samples = AVAudioPCMBuffer(pcmFormat: decoded.processingFormat, frameCapacity: 120_000)!
+    try decoded.read(into: samples)
+    precondition(samples.frameLength == 120_000)
+    for channel in 0..<3 {
+        let data = samples.floatChannelData![channel]
+        let frequency = [1200.0, 400, 800][channel]
+        var sine = 0.0, cosine = 0.0
+        for frame in 48_000..<96_000 {
+            let phase = 2 * Double.pi * frequency * Double(frame) / 48_000
+            sine += Double(data[frame]) * sin(phase)
+            cosine += Double(data[frame]) * cos(phase)
+        }
+        precondition(hypot(sine, cosine) / 24_000 > 0.15, "Trim changed channel order")
+        let onset = (0..<120_000).first { abs(data[$0]) > 0.14 } ?? -1
+        precondition(abs(onset - 36_000) < 200, "Shifted audio boundary: \(onset)")
+    }
     let stereo = try ClipOperations.stereoCopy(of:source)
     let compact = try ClipOperations.stereoCopy(of: source, quality: .compact)
     let standardBytes = try Data(contentsOf: stereo).count
